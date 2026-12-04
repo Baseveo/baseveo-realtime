@@ -1,9 +1,11 @@
-// Command realtime runs the Baseveo realtime service.
+// Command realtime runs the Baseveo realtime service: row changes pushed over WebSockets to the
+// clients allowed to see them.
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,11 +13,17 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/baseveo/baseveo-realtime/internal/accesstoken"
+	"github.com/baseveo/baseveo-realtime/internal/changes"
+	"github.com/baseveo/baseveo-realtime/internal/config"
 	"github.com/baseveo/baseveo-realtime/internal/health"
+	"github.com/baseveo/baseveo-realtime/internal/postgres"
+	"github.com/baseveo/baseveo-realtime/internal/socket"
 )
 
 const (
-	defaultPort       = "8003"
 	readHeaderTimeout = 5 * time.Second
 	shutdownTimeout   = 10 * time.Second
 )
@@ -28,28 +36,63 @@ func main() {
 }
 
 func run() error {
-	address := ":" + portFromEnvironment()
+	settings, err := config.Load(os.LookupEnv)
+	if err != nil {
+		return fmt.Errorf("load configuration: %w", err)
+	}
+
+	signalContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := pgxpool.New(signalContext, settings.DatabaseURL)
+	if err != nil {
+		return fmt.Errorf("create database pool: %w", err)
+	}
+	defer pool.Close()
+	if err := pool.Ping(signalContext); err != nil {
+		return fmt.Errorf("reach database: %w", err)
+	}
+	if err := postgres.Migrate(signalContext, pool); err != nil {
+		return fmt.Errorf("migrate database: %w", err)
+	}
+
+	logger := slog.Default()
+	catalog := postgres.NewCatalog(pool, settings.Schema, settings.StatementTimeout)
+	hub := changes.NewHub(catalog, logger)
+	streamStopped := make(chan struct{})
+	go func() {
+		defer close(streamStopped)
+		postgres.NewStream(settings.DatabaseURL, settings.Schema, logger).Run(signalContext, hub)
+	}()
 
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("realtime"))
+	router.Handle("GET /websocket", socket.NewHandler(socket.Dependencies{
+		Hub:              hub,
+		Catalog:          catalog,
+		Tokens:           accesstoken.NewVerifier(settings.JWTSecret, settings.JWTIssuer, time.Now),
+		Now:              time.Now,
+		MaxSubscriptions: settings.MaxSubscriptions,
+		Logger:           logger,
+	}))
 
+	address := ":" + settings.Port
 	server := &http.Server{
 		Addr:              address,
 		Handler:           router,
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
 
-	signalContext, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	serverErrors := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "address", address)
+		slog.Info("listening", "address", address, "schema", settings.Schema)
 		serverErrors <- server.ListenAndServe()
 	}()
 
 	select {
 	case err := <-serverErrors:
+		stop()
+		<-streamStopped
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
@@ -57,17 +100,11 @@ func run() error {
 	case <-signalContext.Done():
 	}
 
-	// A fresh context: the signal context is already cancelled at this point.
+	// A fresh context: the signal context is already cancelled at this point. Shutdown does not
+	// wait for hijacked WebSocket connections; they end with the process.
 	shutdownContext, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	return server.Shutdown(shutdownContext)
-}
-
-// portFromEnvironment lets orchestrators override the port while keeping
-// distinct defaults so every service can run side by side on one machine.
-func portFromEnvironment() string {
-	if port := os.Getenv("PORT"); port != "" {
-		return port
-	}
-	return defaultPort
+	err = server.Shutdown(shutdownContext)
+	<-streamStopped
+	return err
 }

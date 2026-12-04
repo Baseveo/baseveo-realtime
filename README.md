@@ -1,16 +1,67 @@
 # baseveo-realtime
 
-Diffusion temps réel par WebSocket : changements Postgres (réplication logique), broadcast, présence.
+Changements de lignes Postgres poussés par WebSocket aux clients autorisés à voir ces lignes. Lit la réplication logique (`pgoutput`) et vérifie chaque changement avec le rôle de chaque abonné : les droits et la RLS décident, comme pour l'API REST. Broadcast et présence ne sont pas encore faits.
 
 Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`.
+
+## Rendre une table temps réel
+
+Seules les tables de la publication `baseveo_realtime` (créée vide au démarrage) sont diffusées, et il leur faut une clé primaire :
+
+```sql
+ALTER PUBLICATION baseveo_realtime ADD TABLE public.notes;
+-- Facultatif : pour filtrer les suppressions sur une autre colonne que la clé
+ALTER TABLE public.notes REPLICA IDENTITY FULL;
+```
+
+Un abonné reçoit un changement si son rôle a `SELECT` sur la table et, pour un INSERT ou un UPDATE, si la RLS lui laisse lire la ligne. Une ligne supprimée ne peut plus être relue : une suppression est envoyée, clé seule, aux rôles qui ont `SELECT` sur la table.
+
+## Protocole
+
+Connexion par le gateway : `ws://<projet>/realtime/v1/websocket?apikey=<clé>` (les navigateurs ne peuvent pas mettre d'en-tête sur la poignée de main). Messages JSON texte, 64 Kio au plus.
+
+Client vers serveur :
+
+```json
+{"type": "auth", "access_token": "<JWT utilisateur, ou \"\" pour se déconnecter>"}
+{"type": "subscribe", "id": "1", "table": "notes", "event": "*", "filter": "owner=eq.42"}
+{"type": "unsubscribe", "id": "1"}
+{"type": "ping", "ref": "7"}
+```
+
+`event` vaut `*` (défaut), `INSERT`, `UPDATE` ou `DELETE`. `filter` n'accepte que `colonne=eq.valeur`, comparé selon le type de la colonne. 100 abonnements au plus par connexion, `id` de 1 à 64 caractères.
+
+Serveur vers client : `subscribed`, `unsubscribed`, `authenticated {role, expires_at}`, `pong {ref}`, `error {id?, code, message}` et
+
+```json
+{"type": "change", "id": "1", "table": "notes", "event": "UPDATE",
+ "record": {"id": 1, "title": "..."}, "old_record": null, "commit_timestamp": "2026-12-04T10:00:00.123Z"}
+```
+
+- `record` est la ligne telle que l'abonné la lit au moment de l'envoi, `null` pour une suppression. Si une transaction suivante l'a déjà supprimée, le changement n'est pas envoyé.
+- `old_record` ne contient que l'ancienne clé primaire, quand le changement l'a supprimée ou modifiée.
+- Codes d'erreur : `invalid_message`, `invalid_filter`, `not_found`, `table_not_published`, `no_primary_key`, `permission_denied`, `duplicate_id`, `too_many_subscriptions`, `invalid_token`, `token_expired` (la connexion repasse au rôle de la clé API ; renvoyer un `auth`), `changes_missed` (flux interrompu : relire les données).
+- Un client trop lent (256 messages en attente) est déconnecté avec le code 1013.
+
+## Configuration
+
+| Variable | Défaut | Rôle |
+| --- | --- | --- |
+| `PORT` | `8003` | Port d'écoute |
+| `DATABASE_URL` | requis | Base Postgres, avec `wal_level=logical` ; l'utilisateur doit avoir l'attribut `REPLICATION` |
+| `JWT_SECRET` | requis, 32 octets min. | Secret partagé avec baseveo-auth, pour les jetons envoyés dans `auth` |
+| `JWT_ISSUER` | `baseveo-auth` | Émetteur attendu des jetons |
+| `DB_SCHEMA` | `public` | Schéma diffusé ; les schémas internes sont refusés |
+| `STATEMENT_TIMEOUT` | `10s` | Délai d'une vérification de visibilité |
+| `MAX_SUBSCRIPTIONS` | `100` | Abonnements par connexion |
 
 ## Lancer
 
 ```bash
-make build && ./bin/realtime
+make build && DATABASE_URL=... JWT_SECRET=... ./bin/realtime
 ```
 
-Écoute sur le port 8003 par défaut (variable `PORT` pour le changer). Sonde de vie : `GET /healthz`.
+Sonde de vie : `GET /healthz`.
 
 ## Vérifier
 
@@ -18,4 +69,10 @@ make build && ./bin/realtime
 make check
 ```
 
-Lance golangci-lint, les tests (avec le détecteur de race) puis la compilation.
+Tests d'intégration, sur un Postgres jetable en logique et en superutilisateur :
+
+```bash
+docker run -d --rm --name baseveo-realtime-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55471:5432 postgres:18 -c wal_level=logical
+BASEVEO_REALTIME_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:55471/postgres?sslmode=disable' make test-integration
+docker stop baseveo-realtime-test-db
+```

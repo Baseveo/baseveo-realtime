@@ -1,0 +1,265 @@
+//go:build integration
+
+package postgres_test
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/baseveo/baseveo-go/callerrole"
+	"github.com/baseveo/baseveo-realtime/internal/changes"
+	"github.com/baseveo/baseveo-realtime/internal/postgres"
+)
+
+const (
+	schema  = "realtime_tests"
+	aliceID = "00000000-0000-4000-8000-00000000000a"
+	bobID   = "00000000-0000-4000-8000-00000000000b"
+)
+
+var (
+	alice = callerrole.Caller{Role: callerrole.Authenticated, UserID: aliceID}
+	bob   = callerrole.Caller{Role: callerrole.Authenticated, UserID: bobID}
+	key1  = []changes.Column{{Name: "id", Value: "1"}}
+)
+
+// setUp migrates the disposable database named by BASEVEO_REALTIME_TEST_DATABASE_URL, which
+// needs wal_level=logical, with a published notes table where each user sees their own notes
+// and an unpublished drafts table.
+func setUp(t *testing.T) (string, *pgxpool.Pool, *postgres.Catalog) {
+	t.Helper()
+	url := os.Getenv("BASEVEO_REALTIME_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("BASEVEO_REALTIME_TEST_DATABASE_URL is not set")
+	}
+	pool, err := pgxpool.New(t.Context(), url)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+
+	_, err = pool.Exec(t.Context(), `
+		DROP SCHEMA IF EXISTS realtime_tests CASCADE;
+		DROP SCHEMA IF EXISTS realtime CASCADE;
+		DROP PUBLICATION IF EXISTS baseveo_realtime`)
+	require.NoError(t, err)
+	require.NoError(t, postgres.Migrate(t.Context(), pool))
+	_, err = pool.Exec(t.Context(), `
+		CREATE SCHEMA realtime_tests;
+		GRANT USAGE ON SCHEMA realtime_tests TO anon, authenticated, service_role;
+		CREATE TABLE realtime_tests.notes (
+			title text,
+			id bigint PRIMARY KEY,
+			owner uuid NOT NULL,
+			score numeric
+		);
+		ALTER TABLE realtime_tests.notes ENABLE ROW LEVEL SECURITY;
+		GRANT SELECT ON realtime_tests.notes TO authenticated;
+		CREATE POLICY own_notes ON realtime_tests.notes FOR SELECT TO authenticated
+			USING (owner = baseveo.user_id());
+		CREATE TABLE realtime_tests.drafts (id bigint PRIMARY KEY);
+		ALTER PUBLICATION baseveo_realtime ADD TABLE realtime_tests.notes`)
+	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), "INSERT INTO realtime_tests.notes (id, owner, title, score) VALUES (1, $1, 'hello', 1.5)", aliceID)
+	require.NoError(t, err)
+	return url, pool, postgres.NewCatalog(pool, schema, 5*time.Second)
+}
+
+func TestDescribeReadsColumnsKeyAndPublication(t *testing.T) {
+	_, _, catalog := setUp(t)
+
+	info, err := catalog.Describe(t.Context(), "notes")
+
+	require.NoError(t, err)
+	assert.Equal(t, changes.TableInfo{
+		Name:      "notes",
+		Columns:   map[string]string{"title": "text", "id": "bigint", "owner": "uuid", "score": "numeric"},
+		Key:       []string{"id"},
+		Published: true,
+	}, info)
+}
+
+func TestDescribeReportsAnUnpublishedTable(t *testing.T) {
+	_, _, catalog := setUp(t)
+
+	info, err := catalog.Describe(t.Context(), "drafts")
+
+	require.NoError(t, err)
+	assert.False(t, info.Published)
+}
+
+func TestDescribeReportsAMissingTable(t *testing.T) {
+	_, _, catalog := setUp(t)
+
+	_, err := catalog.Describe(t.Context(), "ghosts")
+
+	assert.ErrorIs(t, err, changes.ErrTableNotFound)
+}
+
+func TestMayReadFollowsTheGrants(t *testing.T) {
+	tests := []struct {
+		name string
+		role string
+		want bool
+	}{
+		{name: "granted", role: callerrole.Authenticated, want: true},
+		{name: "not granted", role: callerrole.Anonymous, want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, catalog := setUp(t)
+
+			allowed, err := catalog.MayRead(t.Context(), test.role, "notes")
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, allowed)
+		})
+	}
+}
+
+func TestRowFollowsRowLevelSecurityAndTheFilter(t *testing.T) {
+	tests := []struct {
+		name        string
+		caller      callerrole.Caller
+		filter      *changes.Filter
+		wantVisible bool
+	}{
+		{name: "owner", caller: alice, wantVisible: true},
+		{name: "other user", caller: bob, wantVisible: false},
+		{name: "role without select", caller: callerrole.Caller{Role: callerrole.Anonymous}, wantVisible: false},
+		{name: "matching filter", caller: alice, filter: &changes.Filter{Column: "title", Value: "hello"}, wantVisible: true},
+		{name: "other filter value", caller: alice, filter: &changes.Filter{Column: "title", Value: "bye"}, wantVisible: false},
+		{name: "filter value the type rejects", caller: alice, filter: &changes.Filter{Column: "owner", Value: "not-a-uuid"}, wantVisible: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, catalog := setUp(t)
+			table, err := catalog.Describe(t.Context(), "notes")
+			require.NoError(t, err)
+
+			_, visible, err := catalog.Row(t.Context(), test.caller, table, key1, test.filter)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.wantVisible, visible)
+		})
+	}
+}
+
+func TestRowReturnsTheRecordAsJSON(t *testing.T) {
+	_, _, catalog := setUp(t)
+	table, err := catalog.Describe(t.Context(), "notes")
+	require.NoError(t, err)
+
+	record, _, err := catalog.Row(t.Context(), alice, table, key1, nil)
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":1,"owner":"`+aliceID+`","title":"hello","score":1.5}`, string(record))
+}
+
+func TestKeyRecordTypesTheValues(t *testing.T) {
+	_, _, catalog := setUp(t)
+	table, err := catalog.Describe(t.Context(), "notes")
+	require.NoError(t, err)
+
+	record, err := catalog.KeyRecord(t.Context(), table, key1)
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"id":1}`, string(record))
+}
+
+func TestMatchesComparesAsTheColumnType(t *testing.T) {
+	tests := []struct {
+		name  string
+		value string
+		want  bool
+	}{
+		{name: "same number written differently", value: "1.50", want: true},
+		{name: "other number", value: "2", want: false},
+		{name: "not a number", value: "abc", want: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, catalog := setUp(t)
+			table, err := catalog.Describe(t.Context(), "notes")
+			require.NoError(t, err)
+
+			matches, err := catalog.Matches(t.Context(), table, changes.Filter{Column: "score", Value: "1.5"}, test.value)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, matches)
+		})
+	}
+}
+
+// recorder keeps what the stream delivers.
+type recorder struct {
+	mutex    sync.Mutex
+	received []changes.Change
+}
+
+func (recorder *recorder) Dispatch(_ context.Context, change changes.Change) {
+	recorder.mutex.Lock()
+	defer recorder.mutex.Unlock()
+	change.CommitTime = time.Time{}
+	recorder.received = append(recorder.received, change)
+}
+
+func (recorder *recorder) Missed(context.Context) {}
+
+func (recorder *recorder) changes() []changes.Change {
+	recorder.mutex.Lock()
+	defer recorder.mutex.Unlock()
+	return append([]changes.Change(nil), recorder.received...)
+}
+
+func TestTheStreamDeliversCommittedChangesOfTheSchema(t *testing.T) {
+	url, pool, _ := setUp(t)
+	received := &recorder{}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() {
+		postgres.NewStream(url, schema, slog.New(slog.NewTextHandler(io.Discard, nil))).Run(ctx, received)
+		close(stopped)
+	}()
+	t.Cleanup(func() { cancel(); <-stopped })
+	waitForSlot(t, pool)
+
+	transaction, err := pool.Begin(t.Context())
+	require.NoError(t, err)
+	_, err = transaction.Exec(t.Context(), "INSERT INTO realtime_tests.notes (id, owner, title) VALUES (5, $1, 'rolled back')", bobID)
+	require.NoError(t, err)
+	require.NoError(t, transaction.Rollback(t.Context()))
+	_, err = pool.Exec(t.Context(), "INSERT INTO realtime_tests.notes (id, owner, title) VALUES (2, $1, 'new')", bobID)
+	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), "UPDATE realtime_tests.notes SET id = 3 WHERE id = 2")
+	require.NoError(t, err)
+	_, err = pool.Exec(t.Context(), "DELETE FROM realtime_tests.notes WHERE id = 3")
+	require.NoError(t, err)
+
+	want := []changes.Change{
+		{Table: "notes", Event: changes.Insert, New: map[string]string{"id": "2", "owner": bobID, "title": "new"}},
+		{Table: "notes", Event: changes.Update, New: map[string]string{"id": "3", "owner": bobID, "title": "new"}, Old: map[string]string{"id": "2"}},
+		{Table: "notes", Event: changes.Delete, Old: map[string]string{"id": "3"}},
+	}
+	assert.Eventually(t, func() bool { return len(received.changes()) >= len(want) }, 10*time.Second, 50*time.Millisecond)
+	assert.Equal(t, want, received.changes())
+}
+
+// waitForSlot waits until the stream's slot is active: changes made before are not streamed.
+func waitForSlot(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		var active bool
+		err := pool.QueryRow(t.Context(),
+			"SELECT EXISTS (SELECT FROM pg_replication_slots WHERE slot_name LIKE 'baseveo_realtime_%' AND active)",
+		).Scan(&active)
+		return err == nil && active
+	}, 10*time.Second, 50*time.Millisecond)
+}

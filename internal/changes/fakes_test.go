@@ -1,0 +1,178 @@
+package changes
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/baseveo/baseveo-go/callerrole"
+)
+
+var errFakeDatabase = errors.New("database unavailable")
+
+// fakeCatalog answers from fixed data and counts the row queries, so tests can check grouping.
+type fakeCatalog struct {
+	tables map[string]TableInfo
+	// readers lists the roles with SELECT, per table.
+	readers map[string][]string
+	// visibleTo lists the user IDs (or roles, for anon and service_role) that see the row.
+	visibleTo []string
+	// rowFilterMatches is what a filter on the current row gives.
+	rowFilterMatches bool
+	// oldValueMatches is what a filter on an old value gives.
+	oldValueMatches bool
+	failRow         bool
+
+	mutex    sync.Mutex
+	rowCalls int
+}
+
+func (catalog *fakeCatalog) Describe(_ context.Context, table string) (TableInfo, error) {
+	info, found := catalog.tables[table]
+	if !found {
+		return TableInfo{}, ErrTableNotFound
+	}
+	return info, nil
+}
+
+func (catalog *fakeCatalog) MayRead(_ context.Context, role, table string) (bool, error) {
+	for _, reader := range catalog.readers[table] {
+		if reader == role {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (catalog *fakeCatalog) Row(_ context.Context, caller callerrole.Caller, _ TableInfo, _ []Column, filter *Filter) (json.RawMessage, bool, error) {
+	catalog.mutex.Lock()
+	catalog.rowCalls++
+	catalog.mutex.Unlock()
+	if catalog.failRow {
+		return nil, false, errFakeDatabase
+	}
+	if filter != nil && !catalog.rowFilterMatches {
+		return nil, false, nil
+	}
+	for _, viewer := range catalog.visibleTo {
+		if viewer == caller.UserID || (caller.UserID == "" && viewer == caller.Role) {
+			return json.RawMessage(`{"id":1,"title":"hello"}`), true, nil
+		}
+	}
+	return nil, false, nil
+}
+
+func (catalog *fakeCatalog) KeyRecord(_ context.Context, _ TableInfo, _ []Column) (json.RawMessage, error) {
+	return json.RawMessage(`{"id":1}`), nil
+}
+
+func (catalog *fakeCatalog) Matches(_ context.Context, _ TableInfo, _ Filter, _ string) (bool, error) {
+	return catalog.oldValueMatches, nil
+}
+
+func (catalog *fakeCatalog) rowQueries() int {
+	catalog.mutex.Lock()
+	defer catalog.mutex.Unlock()
+	return catalog.rowCalls
+}
+
+// fakeTokens accepts the tokens it lists.
+type fakeTokens map[string]SignedIn
+
+func (tokens fakeTokens) Verify(token string) (string, time.Time, error) {
+	user, found := tokens[token]
+	if !found {
+		return "", time.Time{}, errors.New("bad token")
+	}
+	return user.UserID, user.ExpiresAt, nil
+}
+
+// fakeClock is a settable time.
+type fakeClock struct {
+	mutex   sync.Mutex
+	current time.Time
+}
+
+func (clock *fakeClock) now() time.Time {
+	clock.mutex.Lock()
+	defer clock.mutex.Unlock()
+	return clock.current
+}
+
+func (clock *fakeClock) set(value time.Time) {
+	clock.mutex.Lock()
+	defer clock.mutex.Unlock()
+	clock.current = value
+}
+
+var (
+	testStart  = time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	anonymous  = callerrole.Caller{Role: callerrole.Anonymous}
+	notesTable = TableInfo{Name: "notes", Columns: map[string]string{"id": "bigint", "owner": "uuid"}, Key: []string{"id"}, Published: true}
+)
+
+func newCatalog() *fakeCatalog {
+	return &fakeCatalog{
+		tables: map[string]TableInfo{
+			"notes":   notesTable,
+			"private": {Name: "private", Columns: map[string]string{"id": "bigint"}, Key: []string{"id"}, Published: false},
+			"log":     {Name: "log", Columns: map[string]string{"line": "text"}, Published: true},
+		},
+		readers: map[string][]string{
+			"notes": {callerrole.Anonymous, callerrole.Authenticated},
+			"log":   {callerrole.Anonymous},
+		},
+	}
+}
+
+type sessionSetup struct {
+	catalog  *fakeCatalog
+	clock    *fakeClock
+	baseline callerrole.Caller
+	user     *SignedIn
+	tokens   fakeTokens
+	outbox   int
+}
+
+func newTestSession(setup sessionSetup) *Session {
+	if setup.catalog == nil {
+		setup.catalog = newCatalog()
+	}
+	if setup.clock == nil {
+		setup.clock = &fakeClock{current: testStart}
+	}
+	if setup.baseline.Role == "" {
+		setup.baseline = anonymous
+	}
+	if setup.outbox == 0 {
+		setup.outbox = 16
+	}
+	return NewSession(SessionOptions{
+		Baseline:         setup.baseline,
+		User:             setup.user,
+		Catalog:          setup.catalog,
+		Tokens:           setup.tokens,
+		Now:              setup.clock.now,
+		MaxSubscriptions: 2,
+		OutboxSize:       setup.outbox,
+	})
+}
+
+// drain returns the queued messages, decoded.
+func drain(session *Session) []map[string]any {
+	var messages []map[string]any
+	for {
+		select {
+		case raw := <-session.Outbox():
+			var message map[string]any
+			if err := json.Unmarshal(raw, &message); err != nil {
+				panic(err)
+			}
+			messages = append(messages, message)
+		default:
+			return messages
+		}
+	}
+}

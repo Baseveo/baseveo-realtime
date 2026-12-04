@@ -1,17 +1,34 @@
 # baseveo-realtime
 
-Service Go de Baseveo. Rôle : Diffusion temps réel par WebSocket : changements Postgres (réplication logique), broadcast, présence.
+Service Go de Baseveo : changements de lignes Postgres poussés par WebSocket aux abonnés autorisés. Protocole et configuration dans `README.md`.
 
 ## Commandes
 
-- `make test` : tests unitaires (`go test -race ./...`)
-- `make lint` : golangci-lint v2, configuration dans `.golangci.yml`
-- `make check` : lint, tests et compilation, à lancer avant de rendre une modification
+- `make test` : tests unitaires (`go test -race ./...`), sans base ni réseau
+- `make test-integration` : catalogue et flux de réplication sur un vrai Postgres (`BASEVEO_REALTIME_TEST_DATABASE_URL`, base jetable avec `wal_level=logical`, en superutilisateur)
+- `make lint` : golangci-lint v2 ; `golangci-lint run --build-tags integration ./...` pour inclure les tests d'intégration
+- `make check` : lint, tests unitaires et compilation, à lancer avant de rendre une modification
+
+## Structure
+
+- `internal/changes` : domaine. `Session` (une connexion : identité, abonnements, file d'envoi), `Hub` (distribue un changement aux sessions qui peuvent le voir), interfaces `Catalog` et `TokenVerifier`
+- `internal/postgres` : `Stream` (réplication logique, slot temporaire, reconnexion), `decoder` (messages pgoutput vers `changes.Change`, retenus jusqu'au commit), `Catalog` (catalogue, droits, relecture de la ligne avec le rôle de l'abonné via `callerrole`), migration de la publication
+- `internal/socket` : poignée de main WebSocket, identité transmise par le gateway, boucles de lecture et d'écriture
+- `internal/accesstoken` : vérification des JWT utilisateur, mêmes règles que le gateway, avec l'expiration en plus
+- `internal/config` : variables d'environnement
+
+## Règles de sécurité à ne pas casser
+
+- Un INSERT ou un UPDATE n'est envoyé qu'après relecture de la ligne avec le rôle de l'abonné (`callerrole.Run`) : jamais à partir des valeurs du flux, qui ignorent la RLS. Un refus de Postgres vaut « invisible ».
+- Une suppression ne porte que la clé primaire, et seulement aux rôles qui ont `SELECT` sur la table. `old_record` ne contient jamais que la clé.
+- Un jeton refusé ou expiré fait repasser la connexion au rôle de la clé API, jamais l'inverse.
+- Les schémas internes (`auth`, `storage`, `realtime`, `baseveo`…) ne sont jamais diffusés : le décodeur ignore tout ce qui n'est pas dans `DB_SCHEMA`.
+- Un client lent est déconnecté plutôt que de ralentir les autres.
 
 ## Conventions
 
-- Point d'entrée dans `cmd/realtime/`, code métier dans `internal/<domaine>/` (un paquet par domaine, pas par type de fichier).
 - Imports groupés stdlib, externes, puis `github.com/baseveo`.
-- Tests table-driven avec testify, Arrange-Act-Assert, sans base de données ni réseau.
-- Port par défaut 8003 ; le gateway (`baseveo-gateway`) est le seul point d'entrée public.
-- Aucun code n'est partagé entre services pour l'instant : on extrait une bibliothèque commune à la troisième duplication.
+- Tests table-driven avec testify, Arrange-Act-Assert ; les tests unitaires du domaine utilisent les faux de `internal/changes/fakes_test.go`.
+- Une nouvelle migration est un nouveau fichier `NNNN_nom.sql` ; ne jamais modifier une migration déjà livrée.
+- `github.com/baseveo/baseveo-go` (migrations, `callerrole`) est vendorisé dans `vendor/` : après un nouveau tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
+- `internal/accesstoken` est une copie adaptée de celui du gateway : à extraire dans baseveo-go à la troisième copie.
