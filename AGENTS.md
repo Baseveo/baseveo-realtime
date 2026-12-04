@@ -1,6 +1,6 @@
-# baseforge-realtime
+# baseveo-realtime
 
-Service Go de Baseforge. Rôle : Diffusion temps réel par WebSocket : changements Postgres (réplication logique), broadcast, présence.
+Service Go de Baseveo. Rôle : Diffusion temps réel par WebSocket : changements Postgres (réplication logique), broadcast, présence.
 
 ## Commandes
 
@@ -11,7 +11,7 @@ Service Go de Baseforge. Rôle : Diffusion temps réel par WebSocket : changemen
 ## Conventions
 
 - Point d'entrée dans `cmd/realtime/`, code métier dans `internal/<domaine>/` (un paquet par domaine, pas par type de fichier).
-- Imports groupés stdlib, externes, puis `github.com/marcforlacroix`.
+- Imports groupés stdlib, externes, puis `github.com/baseveo`.
 - Tests table-driven avec testify, Arrange-Act-Assert, sans base de données ni réseau.
-- Port par défaut 8003 ; le gateway (`baseforge-gateway`) est le seul point d'entrée public.
+- Port par défaut 8003 ; le gateway (`baseveo-gateway`) est le seul point d'entrée public.
 - Aucun code n'est partagé entre services pour l'instant : on extrait une bibliothèque commune à la troisième duplication.

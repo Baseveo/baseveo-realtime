@@ -1,4 +1,4 @@
-module github.com/marcforlacroix/baseforge-realtime
+module github.com/baseveo/baseveo-realtime
 
 go 1.26
 

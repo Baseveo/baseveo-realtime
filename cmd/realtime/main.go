@@ -1,4 +1,4 @@
-// Command realtime runs the Baseforge realtime service.
+// Command realtime runs the Baseveo realtime service.
 package main
 
 import (
@@ -11,7 +11,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/marcforlacroix/baseforge-realtime/internal/health"
+	"github.com/baseveo/baseveo-realtime/internal/health"
 )
 
 const (
