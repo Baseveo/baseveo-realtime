@@ -9,6 +9,7 @@ Service Go de Baseveo : changements de lignes Postgres poussés par WebSocket au
 - `make lint` : golangci-lint v2 ; `golangci-lint run --build-tags integration ./...` pour inclure les tests d'intégration
 - `make check` : lint, tests unitaires et compilation, à lancer avant de rendre une modification
 - CI (`.github/workflows/check.yml`, à chaque push sur `main` et pull request) : lint, `make test build`, puis `make test-integration` sur un Postgres 18 jetable (`wal_level=logical`)
+- Release (`.github/workflows/release.yml`, à chaque tag `v*.*.*`) : image amd64 et arm64 poussée sur `ghcr.io/baseveo/baseveo-realtime`, voir `baseveo-docs/releasing.md`
 
 ## Structure
 
