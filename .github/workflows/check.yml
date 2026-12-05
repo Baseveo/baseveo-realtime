@@ -1,0 +1,58 @@
+# Runs on every push to main and every pull request. Nothing is published.
+name: check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Dependencies come from vendor/: no access to the private baseveo-go repo is needed.
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.13.2
+      - run: make test build
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      # Started by hand: a service container cannot take server options, and the realtime
+      # tests need wal_level=logical. The check goes over TCP, which Postgres only opens once
+      # its initialisation is over.
+      - name: Start a disposable Postgres
+        run: |
+          docker run --detach --name test-db --env POSTGRES_PASSWORD=test \
+            --publish 127.0.0.1:5432:5432 postgres:18 -c wal_level=logical
+          for attempt in $(seq 60); do
+            docker exec test-db pg_isready --host 127.0.0.1 --username postgres && exit 0
+            sleep 1
+          done
+          docker logs test-db
+          exit 1
+      - run: make test-integration
+        env:
+          BASEVEO_REALTIME_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres?sslmode=disable
