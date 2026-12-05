@@ -76,3 +76,7 @@ docker run -d --rm --name baseveo-realtime-test-db -e POSTGRES_PASSWORD=test -p 
 BASEVEO_REALTIME_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:55471/postgres?sslmode=disable' make test-integration
 docker stop baseveo-realtime-test-db
 ```
+
+## Licence
+
+Apache-2.0, voir `LICENSE`. Contributions signées avec `git commit -s` (DCO), voir `baseveo-docs/CONTRIBUTING.md`.
