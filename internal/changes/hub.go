@@ -154,7 +154,9 @@ func (group audience) filterOrNil() *Filter {
 
 // mayKnowDeleted reports whether the audience is told about a delete. A filter is checked
 // against the old value when the stream carries it (REPLICA IDENTITY FULL, or a key column);
-// without it, the delete cannot be shown to match, so it is not sent.
+// without it, the delete cannot be shown to match, so it is not sent. A filter outside the key
+// is only checked for a role that row level security hides no row from: for others, a match
+// would reveal the old value of a row they may not read.
 func (hub *Hub) mayKnowDeleted(ctx context.Context, table TableInfo, change Change, group audience) (bool, error) {
 	mayRead, err := hub.catalog.MayRead(ctx, group.caller.Role, table.Name)
 	if err != nil || !mayRead {
@@ -162,6 +164,12 @@ func (hub *Hub) mayKnowDeleted(ctx context.Context, table TableInfo, change Chan
 	}
 	if !group.filtered {
 		return true, nil
+	}
+	if filtersOutsideKey(table, &group.filter) {
+		seesAllRows, err := hub.catalog.SeesAllRows(ctx, group.caller.Role, table.Name)
+		if err != nil || !seesAllRows {
+			return false, err
+		}
 	}
 	oldValue, known := change.Old[group.filter.Column]
 	if !known {

@@ -10,11 +10,14 @@ Seules les tables de la publication `baseveo_realtime` (créée vide au démarra
 
 ```sql
 ALTER PUBLICATION baseveo_realtime ADD TABLE public.notes;
--- Facultatif : pour filtrer les suppressions sur une autre colonne que la clé
+-- Facultatif : pour filtrer les suppressions sur une autre colonne que la clé (seulement pour
+-- un abonné que la RLS ne limite pas, voir plus bas)
 ALTER TABLE public.notes REPLICA IDENTITY FULL;
 ```
 
 Un abonné reçoit un changement si son rôle a `SELECT` sur la table et, pour un INSERT ou un UPDATE, si la RLS lui laisse lire la ligne. Une ligne supprimée ne peut plus être relue : une suppression est envoyée, clé seule, aux rôles qui ont `SELECT` sur la table.
+
+Un filtre sur une suppression compare l'ancienne valeur portée par le flux, que la RLS ne protège pas. Sur une table où la RLS est active, un rôle qui ne la contourne pas (tout sauf `service_role`) ne reçoit donc une suppression filtrée que si le filtre porte sur la clé primaire : sinon, chaque envoi lui dirait si une ligne qu'il ne peut pas lire avait cette valeur. Un abonnement `DELETE` filtré hors de la clé est refusé dans ce cas (`invalid_filter`) ; un abonnement `*` filtré hors de la clé reçoit ses INSERT et UPDATE, mais pas les suppressions.
 
 ## Protocole
 

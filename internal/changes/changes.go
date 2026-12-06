@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/baseveo/baseveo-go/callerrole"
@@ -79,6 +80,13 @@ func (subscription Subscription) accepts(change Change) bool {
 	return subscription.Table == change.Table && (subscription.Event == AnyEvent || subscription.Event == change.Event)
 }
 
+// filtersOutsideKey reports whether a filter compares a deleted row's old value outside its
+// primary key. That value comes from the stream, which ignores row level security: matching it
+// would tell a subscriber the content of rows they may not read.
+func filtersOutsideKey(table TableInfo, filter *Filter) bool {
+	return filter != nil && !slices.Contains(table.Key, filter.Column)
+}
+
 // TableInfo describes a table of the exposed schema.
 type TableInfo struct {
 	Name string
@@ -95,6 +103,9 @@ type Catalog interface {
 	Describe(ctx context.Context, table string) (TableInfo, error)
 	// MayRead reports whether role has SELECT on table, before row level security.
 	MayRead(ctx context.Context, role, table string) (bool, error)
+	// SeesAllRows reports whether row level security hides no row of table from role: the
+	// table does not use it, or the role bypasses it.
+	SeesAllRows(ctx context.Context, role, table string) (bool, error)
 	// Row returns the row with key as caller sees it now, as JSON, if caller sees it and it
 	// matches filter.
 	Row(ctx context.Context, caller callerrole.Caller, table TableInfo, key []Column, filter *Filter) (json.RawMessage, bool, error)

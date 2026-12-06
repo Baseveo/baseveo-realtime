@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,6 +18,8 @@ type fakeCatalog struct {
 	tables map[string]TableInfo
 	// readers lists the roles with SELECT, per table.
 	readers map[string][]string
+	// seeingAllRows lists the roles row level security hides no row from, per table.
+	seeingAllRows map[string][]string
 	// visibleTo lists the user IDs (or roles, for anon and service_role) that see the row.
 	visibleTo []string
 	// rowFilterMatches is what a filter on the current row gives.
@@ -44,6 +47,10 @@ func (catalog *fakeCatalog) MayRead(_ context.Context, role, table string) (bool
 		}
 	}
 	return false, nil
+}
+
+func (catalog *fakeCatalog) SeesAllRows(_ context.Context, role, table string) (bool, error) {
+	return slices.Contains(catalog.seeingAllRows[table], role), nil
 }
 
 func (catalog *fakeCatalog) Row(_ context.Context, caller callerrole.Caller, _ TableInfo, _ []Column, filter *Filter) (json.RawMessage, bool, error) {

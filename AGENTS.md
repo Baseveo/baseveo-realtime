@@ -23,6 +23,7 @@ Service Go de Baseveo : changements de lignes Postgres poussés par WebSocket au
 
 - Un INSERT ou un UPDATE n'est envoyé qu'après relecture de la ligne avec le rôle de l'abonné (`callerrole.Run`) : jamais à partir des valeurs du flux, qui ignorent la RLS. Un refus de Postgres vaut « invisible ».
 - Une suppression ne porte que la clé primaire, et seulement aux rôles qui ont `SELECT` sur la table. `old_record` ne contient jamais que la clé.
+- Un filtre de suppression hors de la clé primaire ne s'applique qu'à un rôle que la RLS ne limite pas sur la table (`Catalog.SeesAllRows`) : pour les autres, il servirait d'oracle sur les anciennes valeurs de lignes cachées.
 - Un jeton refusé ou expiré fait repasser la connexion au rôle de la clé API, jamais l'inverse.
 - Les schémas internes (`auth`, `storage`, `realtime`, `baseveo`…) ne sont jamais diffusés : le décodeur ignore tout ce qui n'est pas dans `DB_SCHEMA`.
 - Un client lent est déconnecté plutôt que de ralentir les autres.

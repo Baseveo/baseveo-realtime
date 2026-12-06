@@ -186,6 +186,17 @@ func (session *Session) validate(ctx context.Context, message clientMessage) (Su
 	if !mayRead {
 		return Subscription{}, refuse("permission_denied", fmt.Sprintf("no SELECT on %q", message.Table))
 	}
+	// Delivery checks this again for every delete, since the caller can change; refusing here
+	// tells the client at once that such a subscription would receive nothing.
+	if subscription.Event == Delete && filtersOutsideKey(table, subscription.Filter) {
+		seesAllRows, err := session.options.Catalog.SeesAllRows(ctx, session.Caller().Role, message.Table)
+		if err != nil {
+			return Subscription{}, err
+		}
+		if !seesAllRows {
+			return Subscription{}, refuse("invalid_filter", fmt.Sprintf("%q uses row level security: a DELETE subscription may only filter on its primary key", message.Table))
+		}
+	}
 	return subscription, nil
 }
 

@@ -127,6 +127,25 @@ func (catalog *Catalog) MayRead(ctx context.Context, role, table string) (bool, 
 	return allowed, nil
 }
 
+// SeesAllRows reports whether row level security hides no row of table from role: the table
+// has it disabled, or the role has BYPASSRLS. An unknown role sees nothing.
+func (catalog *Catalog) SeesAllRows(ctx context.Context, role, table string) (bool, error) {
+	var seesAll bool
+	err := catalog.pool.QueryRow(ctx, `
+		SELECT NOT relation.relrowsecurity OR member.rolbypassrls
+		FROM pg_catalog.pg_class AS relation, pg_catalog.pg_roles AS member
+		WHERE relation.oid = $1::text::regclass AND member.rolname = $2`,
+		catalog.qualified(table), role,
+	).Scan(&seesAll)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("check row level security: %w", err)
+	}
+	return seesAll, nil
+}
+
 // Row reads the row as caller, so grants and row level security decide whether it is returned.
 // A refusal, or a filter value the column's type rejects, means the caller does not see it.
 func (catalog *Catalog) Row(ctx context.Context, caller callerrole.Caller, table changes.TableInfo, key []changes.Column, filter *changes.Filter) (json.RawMessage, bool, error) {

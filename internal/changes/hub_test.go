@@ -183,6 +183,7 @@ func TestAFilteredDeleteIsSentOnlyWhenTheOldValueMatches(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			catalog := newCatalog()
+			catalog.seeingAllRows = map[string][]string{"notes": {callerrole.Anonymous}}
 			catalog.oldValueMatches = test.oldMatches
 			hub := NewHub(catalog, silentLog)
 			session := subscribed(t, hub, catalog, nil, `{"type":"subscribe","id":"a","table":"notes","filter":"owner=eq.42"}`)
@@ -192,6 +193,28 @@ func TestAFilteredDeleteIsSentOnlyWhenTheOldValueMatches(t *testing.T) {
 			assert.Len(t, drain(session), test.wantMessages)
 		})
 	}
+}
+
+func TestADeleteFilteredOnAColumnOutsideTheKeyIsNotSentToARoleThatRowSecurityLimits(t *testing.T) {
+	catalog := newCatalog()
+	catalog.oldValueMatches = true
+	hub := NewHub(catalog, silentLog)
+	session := subscribed(t, hub, catalog, nil, `{"type":"subscribe","id":"a","table":"notes","filter":"owner=eq.42"}`)
+
+	hub.Dispatch(context.Background(), deletedAll)
+
+	assert.Empty(t, drain(session))
+}
+
+func TestADeleteFilteredOnTheKeyIsSentToARoleThatRowSecurityLimits(t *testing.T) {
+	catalog := newCatalog()
+	catalog.oldValueMatches = true
+	hub := NewHub(catalog, silentLog)
+	session := subscribed(t, hub, catalog, nil, `{"type":"subscribe","id":"a","table":"notes","filter":"id=eq.1"}`)
+
+	hub.Dispatch(context.Background(), deleted)
+
+	assert.Len(t, drain(session), 1)
 }
 
 func TestAChangeWithoutItsPrimaryKeyIsSkipped(t *testing.T) {

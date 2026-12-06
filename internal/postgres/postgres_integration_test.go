@@ -124,6 +124,29 @@ func TestMayReadFollowsTheGrants(t *testing.T) {
 	}
 }
 
+func TestSeesAllRowsFollowsRowLevelSecurity(t *testing.T) {
+	tests := []struct {
+		name  string
+		role  string
+		table string
+		want  bool
+	}{
+		{name: "table under row level security", role: callerrole.Authenticated, table: "notes", want: false},
+		{name: "role bypassing row level security", role: callerrole.Service, table: "notes", want: true},
+		{name: "table without row level security", role: callerrole.Anonymous, table: "drafts", want: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, _, catalog := setUp(t)
+
+			seesAll, err := catalog.SeesAllRows(t.Context(), test.role, test.table)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.want, seesAll)
+		})
+	}
+}
+
 func TestRowFollowsRowLevelSecurityAndTheFilter(t *testing.T) {
 	tests := []struct {
 		name        string

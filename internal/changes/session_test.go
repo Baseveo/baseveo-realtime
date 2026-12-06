@@ -71,6 +71,30 @@ func TestSubscribeRefusesARoleWithoutSelect(t *testing.T) {
 	assert.Equal(t, "permission_denied", drain(session)[0]["code"])
 }
 
+func TestADeleteSubscriptionFilteredOutsideTheKeyDependsOnRowSecurity(t *testing.T) {
+	tests := []struct {
+		name          string
+		seeingAllRows []string
+		message       string
+		wantType      string
+	}{
+		{name: "limited role, filter outside the key", message: `{"type":"subscribe","id":"a","table":"notes","event":"DELETE","filter":"owner=eq.42"}`, wantType: "error"},
+		{name: "limited role, filter on the key", message: `{"type":"subscribe","id":"a","table":"notes","event":"DELETE","filter":"id=eq.1"}`, wantType: "subscribed"},
+		{name: "role seeing every row", seeingAllRows: []string{callerrole.Anonymous}, message: `{"type":"subscribe","id":"a","table":"notes","event":"DELETE","filter":"owner=eq.42"}`, wantType: "subscribed"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			catalog := newCatalog()
+			catalog.seeingAllRows = map[string][]string{"notes": test.seeingAllRows}
+			session := newTestSession(sessionSetup{catalog: catalog})
+
+			session.Handle(context.Background(), []byte(test.message))
+
+			assert.Equal(t, test.wantType, drain(session)[0]["type"])
+		})
+	}
+}
+
 func TestSubscribeRefusesATakenID(t *testing.T) {
 	session := newTestSession(sessionSetup{})
 	session.Handle(context.Background(), []byte(`{"type":"subscribe","id":"a","table":"notes"}`))
