@@ -71,6 +71,11 @@ func run() error {
 		return fmt.Errorf("create gateway guard: %w", err)
 	}
 
+	tokens, err := accesstoken.NewVerifier(settings.JWTPublicKeys, settings.JWTIssuer, time.Now)
+	if err != nil {
+		return fmt.Errorf("create access token verifier: %w", err)
+	}
+
 	// Health checks stay outside the guard: they carry no identity and reveal nothing.
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("realtime"))
@@ -78,7 +83,7 @@ func run() error {
 	api.Handle("GET /websocket", socket.NewHandler(socket.Dependencies{
 		Hub:              hub,
 		Catalog:          catalog,
-		Tokens:           accesstoken.NewVerifier(settings.JWTSecret, settings.JWTIssuer, time.Now),
+		Tokens:           tokens,
 		Now:              time.Now,
 		MaxSubscriptions: settings.MaxSubscriptions,
 		Logger:           logger,

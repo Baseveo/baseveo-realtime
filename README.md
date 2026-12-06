@@ -53,7 +53,7 @@ Serveur vers client : `subscribed`, `unsubscribed`, `authenticated {role, expire
 | `PORT` | `8003` | Port d'écoute |
 | `DATABASE_URL` | requis | Base Postgres, avec `wal_level=logical` ; l'utilisateur doit avoir l'attribut `REPLICATION` |
 | `GATEWAY_SECRET` | requis | Secret propre au service, que le gateway envoie dans `X-Baseveo-Gateway-Secret` ; 32 octets au moins. Sans lui, toute route sauf `/healthz` répond 401 |
-| `JWT_SECRET` | requis, 32 octets min. | Secret partagé avec baseveo-auth, pour les jetons envoyés dans `auth` |
+| `JWT_PUBLIC_KEYS` | requis | Clés publiques des access tokens envoyés dans `auth` (signature hybride ML-DSA-65 + Ed25519, décision 0015), séparées par des virgules ; `auth generate-signing-key` les affiche |
 | `JWT_ISSUER` | `baseveo-auth` | Émetteur attendu des jetons |
 | `DB_SCHEMA` | `public` | Schéma diffusé ; les schémas internes sont refusés |
 | `STATEMENT_TIMEOUT` | `10s` | Délai d'une vérification de visibilité |
@@ -62,7 +62,7 @@ Serveur vers client : `subscribed`, `unsubscribed`, `authenticated {role, expire
 ## Lancer
 
 ```bash
-make build && DATABASE_URL=... JWT_SECRET=... GATEWAY_SECRET=... ./bin/realtime
+make build && DATABASE_URL=... JWT_PUBLIC_KEYS=... GATEWAY_SECRET=... ./bin/realtime
 ```
 
 Sonde de vie : `GET /healthz`.

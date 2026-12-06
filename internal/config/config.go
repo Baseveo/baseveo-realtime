@@ -8,10 +8,9 @@ import (
 	"strconv"
 	"time"
 
+	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 	"github.com/baseveo/baseveo-go/gatewayauth"
 )
-
-const minimumSecretBytes = 32
 
 // internalSchemas hold Baseveo's own data and must never be streamed to clients.
 var internalSchemas = []string{"auth", "rest", "storage", "realtime", "baseveo", "pg_catalog", "information_schema"}
@@ -21,9 +20,10 @@ type Config struct {
 	Port        string
 	DatabaseURL string
 	// GatewaySecret is what the gateway sends to show that a request comes from it.
-	GatewaySecret    string
-	Schema           string
-	JWTSecret        []byte
+	GatewaySecret string
+	Schema        string
+	// JWTPublicKeys verify user access tokens; several are listed during a key rotation.
+	JWTPublicKeys    []*basetoken.PublicKey
 	JWTIssuer        string
 	StatementTimeout time.Duration
 	MaxSubscriptions int
@@ -38,7 +38,6 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		DatabaseURL:   valueOr(lookup, "DATABASE_URL", ""),
 		GatewaySecret: valueOr(lookup, "GATEWAY_SECRET", ""),
 		Schema:        valueOr(lookup, "DB_SCHEMA", "public"),
-		JWTSecret:     []byte(valueOr(lookup, "JWT_SECRET", "")),
 		JWTIssuer:     valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
 	}
 	if settings.DatabaseURL == "" {
@@ -50,9 +49,11 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	if slices.Contains(internalSchemas, settings.Schema) {
 		problems = append(problems, fmt.Errorf("DB_SCHEMA must not be the internal schema %q", settings.Schema))
 	}
-	if len(settings.JWTSecret) < minimumSecretBytes {
-		problems = append(problems, fmt.Errorf("JWT_SECRET must be at least %d bytes", minimumSecretBytes))
+	publicKeys, err := basetoken.ParsePublicKeys(valueOr(lookup, "JWT_PUBLIC_KEYS", ""))
+	if err != nil {
+		problems = append(problems, fmt.Errorf("JWT_PUBLIC_KEYS: %w (printed by: auth generate-signing-key)", err))
 	}
+	settings.JWTPublicKeys = publicKeys
 
 	statementTimeout, err := time.ParseDuration(valueOr(lookup, "STATEMENT_TIMEOUT", "10s"))
 	if err != nil || statementTimeout < time.Millisecond {

@@ -16,7 +16,7 @@ Service Go de Baseveo : changements de lignes Postgres poussés par WebSocket au
 - `internal/changes` : domaine. `Session` (une connexion : identité, abonnements, file d'envoi), `Hub` (distribue un changement aux sessions qui peuvent le voir), interfaces `Catalog` et `TokenVerifier`
 - `internal/postgres` : `Stream` (réplication logique, slot temporaire, reconnexion), `decoder` (messages pgoutput vers `changes.Change`, retenus jusqu'au commit), `Catalog` (catalogue, droits, relecture de la ligne avec le rôle de l'abonné via `callerrole`), migration de la publication
 - `internal/socket` : poignée de main WebSocket, identité transmise par le gateway, boucles de lecture et d'écriture
-- `internal/accesstoken` : vérification des JWT utilisateur, mêmes règles que le gateway, avec l'expiration en plus
+- `internal/accesstoken` : vérification des access tokens par les clés publiques (paquet `accesstoken` de baseveo-go), mêmes règles que le gateway, avec l'expiration en plus
 - `internal/config` : variables d'environnement
 
 ## Règles de sécurité à ne pas casser

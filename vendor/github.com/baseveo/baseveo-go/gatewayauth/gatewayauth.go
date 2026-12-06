@@ -15,7 +15,7 @@ import (
 
 // SecretHeader carries the service's secret from the gateway. The gateway removes any value a
 // client sends, as it does for every X-Baseveo- header.
-const SecretHeader = "X-Baseveo-Gateway-Secret"
+const SecretHeader = "X-Baseveo-Gateway-Secret" //nolint:gosec // G101: the name of a header, not a credential
 
 // MinimumSecretBytes matches the API keys' floor, so a secret cannot be guessed.
 const MinimumSecretBytes = 32

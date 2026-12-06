@@ -1,6 +1,7 @@
 package accesstoken_test
 
 import (
+	"math/rand/v2"
 	"testing"
 	"time"
 
@@ -8,15 +9,21 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 	"github.com/baseveo/baseveo-realtime/internal/accesstoken"
 )
 
-const (
-	secret = "test-secret-of-at-least-thirty-two-bytes"
-	issuer = "baseveo-auth"
-)
+const issuer = "baseveo-auth"
 
 var now = time.Date(2026, time.December, 4, 10, 0, 0, 0, time.UTC)
+
+// signingKey derives a key from seed, so tests get the same key every run.
+func signingKey(t *testing.T, seed byte) *basetoken.PrivateKey {
+	t.Helper()
+	key, err := basetoken.GenerateKey(rand.NewChaCha8([32]byte{seed}))
+	require.NoError(t, err)
+	return key
+}
 
 func validClaims() jwt.MapClaims {
 	return jwt.MapClaims{
@@ -25,25 +32,42 @@ func validClaims() jwt.MapClaims {
 	}
 }
 
-func sign(t *testing.T, claims jwt.MapClaims, key string) string {
+func sign(t *testing.T, claims jwt.MapClaims, key *basetoken.PrivateKey) string {
 	t.Helper()
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(key))
+	token, err := basetoken.Sign(claims, key)
 	require.NoError(t, err)
 	return token
 }
 
-func newVerifier() *accesstoken.Verifier {
-	return accesstoken.NewVerifier([]byte(secret), issuer, func() time.Time { return now })
+func newVerifier(t *testing.T, keys ...*basetoken.PrivateKey) *accesstoken.Verifier {
+	t.Helper()
+	publicKeys := make([]*basetoken.PublicKey, 0, len(keys))
+	for _, key := range keys {
+		publicKeys = append(publicKeys, key.Public())
+	}
+	verifier, err := accesstoken.NewVerifier(publicKeys, issuer, func() time.Time { return now })
+	require.NoError(t, err)
+	return verifier
 }
 
 func TestVerifyReturnsTheUserAndExpiryOfAValidToken(t *testing.T) {
-	token := sign(t, validClaims(), secret)
+	key := signingKey(t, 1)
+	token := sign(t, validClaims(), key)
 
-	userID, expiresAt, err := newVerifier().Verify(token)
+	userID, expiresAt, err := newVerifier(t, key).Verify(token)
 
 	require.NoError(t, err)
 	assert.Equal(t, "user-1", userID)
 	assert.Equal(t, now.Add(time.Hour), expiresAt.UTC())
+}
+
+func TestVerifyAcceptsATokenSignedWithAnyListedKey(t *testing.T) {
+	previousKey := signingKey(t, 1)
+	token := sign(t, validClaims(), previousKey)
+
+	_, _, err := newVerifier(t, signingKey(t, 2), previousKey).Verify(token)
+
+	require.NoError(t, err)
 }
 
 func TestVerifyRejectsTokensWithWrongClaims(t *testing.T) {
@@ -57,12 +81,13 @@ func TestVerifyRejectsTokensWithWrongClaims(t *testing.T) {
 		{name: "expired", claim: "exp", value: now.Unix()},
 		{name: "no subject", claim: "sub", value: ""},
 	}
+	key := signingKey(t, 1)
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			claims := validClaims()
 			claims[test.claim] = test.value
 
-			_, _, err := newVerifier().Verify(sign(t, claims, secret))
+			_, _, err := newVerifier(t, key).Verify(sign(t, claims, key))
 
 			require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
 		})
@@ -70,18 +95,29 @@ func TestVerifyRejectsTokensWithWrongClaims(t *testing.T) {
 }
 
 func TestVerifyRejectsTokensWithoutExpiry(t *testing.T) {
+	key := signingKey(t, 1)
 	claims := validClaims()
 	delete(claims, "exp")
 
-	_, _, err := newVerifier().Verify(sign(t, claims, secret))
+	_, _, err := newVerifier(t, key).Verify(sign(t, claims, key))
 
 	require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
 }
 
-func TestVerifyRejectsTokensSignedWithAnotherSecret(t *testing.T) {
-	token := sign(t, validClaims(), "another-secret-of-at-least-thirty-two-bytes")
+func TestVerifyRejectsTokensSignedWithAnUnlistedKey(t *testing.T) {
+	token := sign(t, validClaims(), signingKey(t, 2))
 
-	_, _, err := newVerifier().Verify(token)
+	_, _, err := newVerifier(t, signingKey(t, 1)).Verify(token)
+
+	require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
+}
+
+// Tokens of the shared-secret era must stop working the moment the hybrid signature ships.
+func TestVerifyRejectsHS256Tokens(t *testing.T) {
+	legacy, err := jwt.NewWithClaims(jwt.SigningMethodHS256, validClaims()).SignedString([]byte("test-secret-of-at-least-thirty-two-bytes"))
+	require.NoError(t, err)
+
+	_, _, err = newVerifier(t, signingKey(t, 1)).Verify(legacy)
 
 	require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
 }
@@ -90,7 +126,7 @@ func TestVerifyRejectsUnsignedTokens(t *testing.T) {
 	unsigned, err := jwt.NewWithClaims(jwt.SigningMethodNone, validClaims()).SignedString(jwt.UnsafeAllowNoneSignatureType)
 	require.NoError(t, err)
 
-	_, _, err = newVerifier().Verify(unsigned)
+	_, _, err = newVerifier(t, signingKey(t, 1)).Verify(unsigned)
 
 	require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
 }
