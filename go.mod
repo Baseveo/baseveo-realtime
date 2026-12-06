@@ -20,6 +20,6 @@ require (
 )
 
 require (
-	github.com/baseveo/baseveo-go v0.2.0
+	github.com/baseveo/baseveo-go v0.3.0
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
 )

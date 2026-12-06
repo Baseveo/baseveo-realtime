@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/baseveo/baseveo-go/gatewayauth"
 	"github.com/baseveo/baseveo-realtime/internal/accesstoken"
 	"github.com/baseveo/baseveo-realtime/internal/changes"
 	"github.com/baseveo/baseveo-realtime/internal/config"
@@ -65,9 +66,16 @@ func run() error {
 		postgres.NewStream(settings.DatabaseURL, settings.Schema, logger).Run(signalContext, hub)
 	}()
 
+	guard, err := gatewayauth.New(settings.GatewaySecret)
+	if err != nil {
+		return fmt.Errorf("create gateway guard: %w", err)
+	}
+
+	// Health checks stay outside the guard: they carry no identity and reveal nothing.
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("realtime"))
-	router.Handle("GET /websocket", socket.NewHandler(socket.Dependencies{
+	api := http.NewServeMux()
+	api.Handle("GET /websocket", socket.NewHandler(socket.Dependencies{
 		Hub:              hub,
 		Catalog:          catalog,
 		Tokens:           accesstoken.NewVerifier(settings.JWTSecret, settings.JWTIssuer, time.Now),
@@ -75,6 +83,7 @@ func run() error {
 		MaxSubscriptions: settings.MaxSubscriptions,
 		Logger:           logger,
 	}))
+	router.Handle("/", guard.Wrap(api))
 
 	address := ":" + settings.Port
 	server := &http.Server{

@@ -1,6 +1,7 @@
-# github.com/baseveo/baseveo-go v0.2.0
+# github.com/baseveo/baseveo-go v0.3.0
 ## explicit; go 1.26.0
 github.com/baseveo/baseveo-go/callerrole
+github.com/baseveo/baseveo-go/gatewayauth
 github.com/baseveo/baseveo-go/migrate
 # github.com/coder/websocket v1.8.15
 ## explicit; go 1.23

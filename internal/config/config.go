@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"time"
+
+	"github.com/baseveo/baseveo-go/gatewayauth"
 )
 
 const minimumSecretBytes = 32
@@ -16,8 +18,10 @@ var internalSchemas = []string{"auth", "rest", "storage", "realtime", "baseveo",
 
 // Config holds the realtime service settings.
 type Config struct {
-	Port             string
-	DatabaseURL      string
+	Port        string
+	DatabaseURL string
+	// GatewaySecret is what the gateway sends to show that a request comes from it.
+	GatewaySecret    string
 	Schema           string
 	JWTSecret        []byte
 	JWTIssuer        string
@@ -30,14 +34,18 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	var problems []error
 
 	settings := Config{
-		Port:        valueOr(lookup, "PORT", "8003"),
-		DatabaseURL: valueOr(lookup, "DATABASE_URL", ""),
-		Schema:      valueOr(lookup, "DB_SCHEMA", "public"),
-		JWTSecret:   []byte(valueOr(lookup, "JWT_SECRET", "")),
-		JWTIssuer:   valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
+		Port:          valueOr(lookup, "PORT", "8003"),
+		DatabaseURL:   valueOr(lookup, "DATABASE_URL", ""),
+		GatewaySecret: valueOr(lookup, "GATEWAY_SECRET", ""),
+		Schema:        valueOr(lookup, "DB_SCHEMA", "public"),
+		JWTSecret:     []byte(valueOr(lookup, "JWT_SECRET", "")),
+		JWTIssuer:     valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
 	}
 	if settings.DatabaseURL == "" {
 		problems = append(problems, errors.New("DATABASE_URL is required"))
+	}
+	if len(settings.GatewaySecret) < gatewayauth.MinimumSecretBytes {
+		problems = append(problems, fmt.Errorf("GATEWAY_SECRET must be at least %d bytes", gatewayauth.MinimumSecretBytes))
 	}
 	if slices.Contains(internalSchemas, settings.Schema) {
 		problems = append(problems, fmt.Errorf("DB_SCHEMA must not be the internal schema %q", settings.Schema))
