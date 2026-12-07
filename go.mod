@@ -3,7 +3,7 @@ module github.com/baseveo/baseveo-realtime
 go 1.27.0
 
 require (
-	github.com/baseveo/baseveo-go v0.6.0
+	github.com/baseveo/baseveo-go v0.7.0
 	github.com/coder/websocket v1.8.15
 	github.com/golang-jwt/jwt/v5 v5.4.0
 	github.com/jackc/pglogrepl v0.0.0-20261111174325-d50336b09c47
