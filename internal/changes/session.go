@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,9 +16,18 @@ import (
 	"unicode/utf8"
 
 	"github.com/baseveo/baseveo-go/callerrole"
+	"github.com/baseveo/baseveo-realtime/internal/channels"
 )
 
-const maximumSubscriptionIDLength = 64
+const (
+	maximumSubscriptionIDLength = 64
+	maximumTopicLength          = 255
+	maximumEventLength          = 64
+	// maximumPresenceBytes bounds one presence: every member gets the whole state on joining.
+	maximumPresenceBytes = 4 << 10
+	// windowLength is the period MaxMessagesPerSecond counts over.
+	windowLength = time.Second
+)
 
 // SignedIn is a user identified by a verified access token.
 type SignedIn struct {
@@ -42,6 +52,14 @@ type SessionOptions struct {
 	// OutboxSize bounds the messages waiting to be written; a client that falls this far
 	// behind is disconnected rather than slowing down every other client.
 	OutboxSize int
+	Channels   *channels.Registry
+	// Authorizer reads the rights in private channels.
+	Authorizer channels.Authorizer
+	// PublicChannels lets clients join channels that are not private.
+	PublicChannels bool
+	// MaxMessagesPerSecond bounds what the client sends: one broadcast reaches every member of
+	// a channel, so a client sending too fast would flood the others.
+	MaxMessagesPerSecond int
 }
 
 // Session is one client connection: its identity, its subscriptions and the messages waiting
@@ -52,6 +70,16 @@ type Session struct {
 	mutex         sync.Mutex
 	user          *SignedIn
 	subscriptions map[string]Subscription
+	memberships   map[string]*channels.Membership
+	// identity counts the changes of the caller, so that channel rights are read again after one.
+	identity    int
+	windowStart time.Time
+	windowCount int
+
+	// refreshMutex makes joins and rights checks take turns, so that a join never keeps rights
+	// read for a caller that has changed since. rightsIdentity is guarded by it.
+	refreshMutex   sync.Mutex
+	rightsIdentity int
 
 	outbox    chan []byte
 	overflow  chan struct{}
@@ -64,6 +92,7 @@ func NewSession(options SessionOptions) *Session {
 		options:       options,
 		user:          options.User,
 		subscriptions: map[string]Subscription{},
+		memberships:   map[string]*channels.Membership{},
 		outbox:        make(chan []byte, options.OutboxSize),
 		overflow:      make(chan struct{}),
 	}
@@ -76,16 +105,23 @@ func (session *Session) Outbox() <-chan []byte { return session.outbox }
 func (session *Session) Overflowed() <-chan struct{} { return session.overflow }
 
 // messageFields are the JSON names of clientMessage's fields, for the unknown_field error.
-var messageFields = []string{"type", "id", "table", "event", "filter", "access_token", "ref"}
+var messageFields = []string{
+	"type", "id", "table", "event", "filter", "access_token", "ref", "topic", "private", "self", "presence_key", "payload",
+}
 
 type clientMessage struct {
-	Type        string  `json:"type"`
-	ID          string  `json:"id"`
-	Table       string  `json:"table"`
-	Event       string  `json:"event"`
-	Filter      string  `json:"filter"`
-	AccessToken *string `json:"access_token"`
-	Ref         string  `json:"ref"`
+	Type        string          `json:"type"`
+	ID          string          `json:"id"`
+	Table       string          `json:"table"`
+	Event       string          `json:"event"`
+	Filter      string          `json:"filter"`
+	AccessToken *string         `json:"access_token"`
+	Ref         string          `json:"ref"`
+	Topic       string          `json:"topic"`
+	Private     bool            `json:"private"`
+	Self        bool            `json:"self"`
+	PresenceKey string          `json:"presence_key"`
+	Payload     json.RawMessage `json:"payload"`
 }
 
 // replyMessage is every message the server sends. An error carries the fields of decision
@@ -105,13 +141,20 @@ type replyMessage struct {
 }
 
 // messageTypes are the types of the messages a client may send.
-var messageTypes = []string{"subscribe", "unsubscribe", "auth", "ping"}
+var messageTypes = []string{"subscribe", "unsubscribe", "join", "leave", "broadcast", "track", "untrack", "auth", "ping"}
 
 // events are the values a subscription's event accepts.
 var events = []string{string(AnyEvent), string(Insert), string(Update), string(Delete)}
 
 // Handle processes one message from the client and queues the reply.
 func (session *Session) Handle(ctx context.Context, raw []byte) {
+	if !session.allowMessage() {
+		session.reply(replyMessage{
+			Type: "error", Code: "rate_limited",
+			Message: fmt.Sprintf("at most %d messages per second: this one was dropped", session.options.MaxMessagesPerSecond),
+		})
+		return
+	}
 	var message clientMessage
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
@@ -119,13 +162,25 @@ func (session *Session) Handle(ctx context.Context, raw []byte) {
 		session.reply(decodingError(raw, err))
 		return
 	}
+	session.Refresh(ctx)
 	switch message.Type {
 	case "subscribe":
 		session.subscribe(ctx, message)
 	case "unsubscribe":
 		session.unsubscribe(message.ID)
+	case "join":
+		session.join(ctx, message)
+	case "leave":
+		session.leave(message.ID)
+	case "broadcast":
+		session.broadcast(message)
+	case "track":
+		session.track(message)
+	case "untrack":
+		session.untrack(message)
 	case "auth":
 		session.authenticate(message.AccessToken)
+		session.Refresh(ctx)
 	case "ping":
 		session.reply(replyMessage{Type: "pong", Ref: message.Ref})
 	default:
@@ -148,9 +203,13 @@ func decodingError(raw []byte, err error) replyMessage {
 		}
 		return invalidJSON
 	case errors.As(err, &typeError) && typeError.Field != "":
+		expected := "a string"
+		if typeError.Type.Kind() == reflect.Bool {
+			expected = "a boolean"
+		}
 		return replyMessage{
 			Type: "error", Code: "invalid_message", Reason: "invalid_field_type", Parameter: typeError.Field,
-			Message: fmt.Sprintf("field %q must be a string", typeError.Field),
+			Message: fmt.Sprintf("field %q must be %s", typeError.Field, expected),
 		}
 	}
 	// encoding/json has no typed error for an unknown field, only this stable message.
@@ -184,15 +243,7 @@ func (session *Session) subscribe(ctx context.Context, message clientMessage) {
 
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
-	if _, taken := session.subscriptions[subscription.ID]; taken {
-		session.reply(replyMessage{
-			Type: "error", ID: subscription.ID, Code: "duplicate_id", Parameter: "id",
-			Message: fmt.Sprintf("a subscription with id %q exists", subscription.ID),
-		})
-		return
-	}
-	if len(session.subscriptions) >= session.options.MaxSubscriptions {
-		session.reply(replyMessage{Type: "error", ID: subscription.ID, Code: "too_many_subscriptions", Message: fmt.Sprintf("at most %d subscriptions per connection", session.options.MaxSubscriptions)})
+	if !session.mayTakeLocked(subscription.ID) {
 		return
 	}
 	session.subscriptions[subscription.ID] = subscription
@@ -332,6 +383,7 @@ func (session *Session) unsubscribe(id string) {
 func (session *Session) authenticate(token *string) {
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
+	session.identity++
 	if token == nil || *token == "" {
 		session.user = nil
 		session.reply(replyMessage{Type: "authenticated", Role: session.options.Baseline.Role})
@@ -359,6 +411,7 @@ func (session *Session) Caller() callerrole.Caller {
 	defer session.mutex.Unlock()
 	if session.user != nil && !session.options.Now().Before(session.user.ExpiresAt) {
 		session.user = nil
+		session.identity++
 		session.reply(replyMessage{Type: "error", Code: "token_expired", Message: "the access token expired; send a new one with an auth message. Continuing as " + session.options.Baseline.Role})
 	}
 	if session.user == nil {

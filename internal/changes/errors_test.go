@@ -30,15 +30,17 @@ func TestRefusalsSayWhichPartOfTheMessageIsWrong(t *testing.T) {
 			name: "unknown type", message: `{"type":"subscribed"}`,
 			expected: map[string]any{
 				"type": "error", "code": "invalid_message", "reason": "unknown_type", "parameter": "type",
-				"message": `unknown message type "subscribed"`, "expected": []any{"subscribe", "unsubscribe", "auth", "ping"},
+				"message": `unknown message type "subscribed"`, "expected": []any{"subscribe", "unsubscribe", "join", "leave", "broadcast", "track", "untrack", "auth", "ping"},
 			},
 		},
 		{
 			name: "unknown field", message: `{"type":"subscribe","id":"a","table":"notes","filters":"id=eq.1"}`,
 			expected: map[string]any{
 				"type": "error", "code": "invalid_message", "reason": "unknown_field", "parameter": "filters",
-				"message":  `unknown field "filters"`,
-				"expected": []any{"type", "id", "table", "event", "filter", "access_token", "ref"},
+				"message": `unknown field "filters"`,
+				"expected": []any{
+					"type", "id", "table", "event", "filter", "access_token", "ref", "topic", "private", "self", "presence_key", "payload",
+				},
 			},
 		},
 		{
@@ -46,6 +48,13 @@ func TestRefusalsSayWhichPartOfTheMessageIsWrong(t *testing.T) {
 			expected: map[string]any{
 				"type": "error", "code": "invalid_message", "reason": "invalid_field_type", "parameter": "id",
 				"message": `field "id" must be a string`,
+			},
+		},
+		{
+			name: "boolean field of the wrong type", message: `{"type":"join","id":"a","topic":"room","private":"yes"}`,
+			expected: map[string]any{
+				"type": "error", "code": "invalid_message", "reason": "invalid_field_type", "parameter": "private",
+				"message": `field "private" must be a boolean`,
 			},
 		},
 		{
@@ -191,7 +200,7 @@ func TestTakenIDsAreNamed(t *testing.T) {
 	session.Handle(context.Background(), []byte(`{"type":"subscribe","id":"a","table":"notes"}`))
 
 	assert.Equal(t, []map[string]any{{
-		"type": "error", "id": "a", "code": "duplicate_id", "parameter": "id", "message": `a subscription with id "a" exists`,
+		"type": "error", "id": "a", "code": "duplicate_id", "parameter": "id", "message": `a subscription or channel with id "a" exists`,
 	}}, drain(session))
 }
 
@@ -209,6 +218,7 @@ func TestAuthSaysWhetherTheTokenExpiredOrIsInvalid(t *testing.T) {
 			session := NewSession(SessionOptions{
 				Baseline: anonymous, Catalog: newCatalog(), Tokens: refusingTokens{refusal: test.refusal},
 				Now: func() time.Time { return testStart }, MaxSubscriptions: 2, OutboxSize: 4,
+				MaxMessagesPerSecond: 10,
 			})
 
 			session.Handle(context.Background(), []byte(`{"type":"auth","access_token":"old"}`))

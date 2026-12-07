@@ -39,14 +39,16 @@ func TestLoadAppliesDefaults(t *testing.T) {
 	require.Len(t, settings.JWTPublicKeys, 1)
 	assert.Equal(t, publicKey, settings.JWTPublicKeys[0].Encode())
 	assert.Equal(t, config.Config{
-		Port:             "8003",
-		DatabaseURL:      "postgres://db",
-		GatewaySecret:    gatewaySecret,
-		Schema:           "public",
-		JWTPublicKeys:    settings.JWTPublicKeys,
-		JWTIssuer:        "baseveo-auth",
-		StatementTimeout: 10 * time.Second,
-		MaxSubscriptions: 100,
+		Port:                 "8003",
+		DatabaseURL:          "postgres://db",
+		GatewaySecret:        gatewaySecret,
+		Schema:               "public",
+		JWTPublicKeys:        settings.JWTPublicKeys,
+		JWTIssuer:            "baseveo-auth",
+		StatementTimeout:     10 * time.Second,
+		MaxSubscriptions:     100,
+		PublicChannels:       true,
+		MaxMessagesPerSecond: 100,
 	}, settings)
 }
 
@@ -64,6 +66,8 @@ func TestLoadRefusesUnsafeOrInvalidSettings(t *testing.T) {
 		{name: "internal schema", values: map[string]string{"DATABASE_URL": "postgres://db", "JWT_PUBLIC_KEYS": publicKey, "DB_SCHEMA": "auth"}, wantError: `internal schema "auth"`},
 		{name: "bad timeout", values: map[string]string{"DATABASE_URL": "postgres://db", "JWT_PUBLIC_KEYS": publicKey, "STATEMENT_TIMEOUT": "soon"}, wantError: "STATEMENT_TIMEOUT"},
 		{name: "bad subscription limit", values: map[string]string{"DATABASE_URL": "postgres://db", "JWT_PUBLIC_KEYS": publicKey, "MAX_SUBSCRIPTIONS": "0"}, wantError: "MAX_SUBSCRIPTIONS"},
+		{name: "bad public channels switch", values: map[string]string{"DATABASE_URL": "postgres://db", "JWT_PUBLIC_KEYS": publicKey, "PUBLIC_CHANNELS": "maybe"}, wantError: "PUBLIC_CHANNELS"},
+		{name: "bad message rate", values: map[string]string{"DATABASE_URL": "postgres://db", "JWT_PUBLIC_KEYS": publicKey, "MAX_MESSAGES_PER_SECOND": "-1"}, wantError: "MAX_MESSAGES_PER_SECOND"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

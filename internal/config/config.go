@@ -27,6 +27,9 @@ type Config struct {
 	JWTIssuer        string
 	StatementTimeout time.Duration
 	MaxSubscriptions int
+	// PublicChannels lets clients join channels that are not private (decision 0020).
+	PublicChannels       bool
+	MaxMessagesPerSecond int
 }
 
 // Load reads the settings through lookup (os.LookupEnv in production) and reports every problem at once.
@@ -66,6 +69,18 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 		problems = append(problems, errors.New("MAX_SUBSCRIPTIONS must be a positive integer"))
 	}
 	settings.MaxSubscriptions = maxSubscriptions
+
+	publicChannels, err := strconv.ParseBool(valueOr(lookup, "PUBLIC_CHANNELS", "true"))
+	if err != nil {
+		problems = append(problems, errors.New("PUBLIC_CHANNELS must be true or false"))
+	}
+	settings.PublicChannels = publicChannels
+
+	maxMessages, err := strconv.Atoi(valueOr(lookup, "MAX_MESSAGES_PER_SECOND", "100"))
+	if err != nil || maxMessages <= 0 {
+		problems = append(problems, errors.New("MAX_MESSAGES_PER_SECOND must be a positive integer"))
+	}
+	settings.MaxMessagesPerSecond = maxMessages
 
 	if len(problems) > 0 {
 		return Config{}, errors.Join(problems...)

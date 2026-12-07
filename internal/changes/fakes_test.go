@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/baseveo/baseveo-go/callerrole"
+	"github.com/baseveo/baseveo-realtime/internal/channels"
 )
 
 var errFakeDatabase = errors.New("database unavailable")
@@ -136,13 +138,42 @@ func newCatalog() *fakeCatalog {
 	}
 }
 
+// fakeAuthorizer gives fixed rights in private channels, per role.
+type fakeAuthorizer struct {
+	rights map[string]channels.Rights
+	fail   bool
+}
+
+func (authorizer *fakeAuthorizer) Authorize(_ context.Context, caller callerrole.Caller, _ string) (channels.Rights, error) {
+	if authorizer.fail {
+		return channels.Rights{}, errFakeDatabase
+	}
+	return authorizer.rights[caller.Role], nil
+}
+
 type sessionSetup struct {
-	catalog  *fakeCatalog
-	clock    *fakeClock
-	baseline callerrole.Caller
-	user     *SignedIn
-	tokens   fakeTokens
-	outbox   int
+	catalog          *fakeCatalog
+	clock            *fakeClock
+	baseline         callerrole.Caller
+	user             *SignedIn
+	tokens           fakeTokens
+	outbox           int
+	registry         *channels.Registry
+	authorizer       *fakeAuthorizer
+	noPublicChannels bool
+	messagesLimit    int
+}
+
+// sequence returns ref-1, ref-2…, for predictable presence keys and references.
+func sequence() func() string {
+	next := 0
+	var mutex sync.Mutex
+	return func() string {
+		mutex.Lock()
+		defer mutex.Unlock()
+		next++
+		return "ref-" + strconv.Itoa(next)
+	}
 }
 
 func newTestSession(setup sessionSetup) *Session {
@@ -158,14 +189,27 @@ func newTestSession(setup sessionSetup) *Session {
 	if setup.outbox == 0 {
 		setup.outbox = 16
 	}
+	if setup.registry == nil {
+		setup.registry = channels.NewRegistry(sequence())
+	}
+	if setup.authorizer == nil {
+		setup.authorizer = &fakeAuthorizer{}
+	}
+	if setup.messagesLimit == 0 {
+		setup.messagesLimit = 1000
+	}
 	return NewSession(SessionOptions{
-		Baseline:         setup.baseline,
-		User:             setup.user,
-		Catalog:          setup.catalog,
-		Tokens:           setup.tokens,
-		Now:              setup.clock.now,
-		MaxSubscriptions: 2,
-		OutboxSize:       setup.outbox,
+		Baseline:             setup.baseline,
+		User:                 setup.user,
+		Catalog:              setup.catalog,
+		Tokens:               setup.tokens,
+		Now:                  setup.clock.now,
+		MaxSubscriptions:     2,
+		OutboxSize:           setup.outbox,
+		Channels:             setup.registry,
+		Authorizer:           setup.authorizer,
+		PublicChannels:       !setup.noPublicChannels,
+		MaxMessagesPerSecond: setup.messagesLimit,
 	})
 }
 

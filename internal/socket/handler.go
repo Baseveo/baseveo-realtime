@@ -15,6 +15,7 @@ import (
 	"github.com/baseveo/baseveo-go/callerrole"
 	"github.com/baseveo/baseveo-go/httperror"
 	"github.com/baseveo/baseveo-realtime/internal/changes"
+	"github.com/baseveo/baseveo-realtime/internal/channels"
 )
 
 // Headers the gateway sets once it has checked the API key and the user token.
@@ -40,6 +41,11 @@ type Dependencies struct {
 	Now              func() time.Time
 	MaxSubscriptions int
 	Logger           *slog.Logger
+	Channels         *channels.Registry
+	Authorizer       channels.Authorizer
+	// PublicChannels lets clients join channels that are not private.
+	PublicChannels       bool
+	MaxMessagesPerSecond int
 }
 
 // Handler upgrades requests to WebSockets and runs one session per connection.
@@ -132,16 +138,21 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	connection.SetReadLimit(readLimit)
 
 	session := changes.NewSession(changes.SessionOptions{
-		Baseline:         baseline,
-		User:             user,
-		Catalog:          handler.dependencies.Catalog,
-		Tokens:           handler.dependencies.Tokens,
-		Now:              handler.dependencies.Now,
-		MaxSubscriptions: handler.dependencies.MaxSubscriptions,
-		OutboxSize:       outboxSize,
+		Baseline:             baseline,
+		User:                 user,
+		Catalog:              handler.dependencies.Catalog,
+		Tokens:               handler.dependencies.Tokens,
+		Now:                  handler.dependencies.Now,
+		MaxSubscriptions:     handler.dependencies.MaxSubscriptions,
+		OutboxSize:           outboxSize,
+		Channels:             handler.dependencies.Channels,
+		Authorizer:           handler.dependencies.Authorizer,
+		PublicChannels:       handler.dependencies.PublicChannels,
+		MaxMessagesPerSecond: handler.dependencies.MaxMessagesPerSecond,
 	})
 	handler.dependencies.Hub.Add(session)
 	defer handler.dependencies.Hub.Remove(session)
+	defer session.LeaveChannels()
 
 	ctx, cancel := context.WithCancel(request.Context())
 	defer cancel()
@@ -162,7 +173,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 }
 
-// write sends the session's messages in order and pings the client, which also notices an
+// write sends the session's messages in order and pings the client. The ping also notices an
 // expired token while the connection is idle.
 func (handler *Handler) write(ctx context.Context, stop context.CancelFunc, connection *websocket.Conn, session *changes.Session) {
 	defer stop()
@@ -185,7 +196,8 @@ func (handler *Handler) write(ctx context.Context, stop context.CancelFunc, conn
 				return
 			}
 		case <-ticker.C:
-			session.Caller()
+			// Notices an expired token, and closes the private channels it no longer opens.
+			session.Refresh(ctx)
 			pingContext, cancel := context.WithTimeout(ctx, writeTimeout)
 			err := connection.Ping(pingContext)
 			cancel()

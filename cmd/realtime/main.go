@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -19,6 +20,7 @@ import (
 	"github.com/baseveo/baseveo-go/requestid"
 	"github.com/baseveo/baseveo-realtime/internal/accesstoken"
 	"github.com/baseveo/baseveo-realtime/internal/changes"
+	"github.com/baseveo/baseveo-realtime/internal/channels"
 	"github.com/baseveo/baseveo-realtime/internal/config"
 	"github.com/baseveo/baseveo-realtime/internal/health"
 	"github.com/baseveo/baseveo-realtime/internal/postgres"
@@ -85,12 +87,16 @@ func run() error {
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("realtime"))
 	api := socket.Routes(socket.NewHandler(socket.Dependencies{
-		Hub:              hub,
-		Catalog:          catalog,
-		Tokens:           tokens,
-		Now:              time.Now,
-		MaxSubscriptions: settings.MaxSubscriptions,
-		Logger:           logger,
+		Hub:                  hub,
+		Catalog:              catalog,
+		Tokens:               tokens,
+		Now:                  time.Now,
+		MaxSubscriptions:     settings.MaxSubscriptions,
+		Logger:               logger,
+		Channels:             channels.NewRegistry(rand.Text),
+		Authorizer:           catalog,
+		PublicChannels:       settings.PublicChannels,
+		MaxMessagesPerSecond: settings.MaxMessagesPerSecond,
 	}))
 	router.Handle("/", guard.Wrap(api))
 
