@@ -88,12 +88,12 @@ func (catalog *fakeCatalog) rowQueries() int {
 // fakeTokens accepts the tokens it lists.
 type fakeTokens map[string]SignedIn
 
-func (tokens fakeTokens) Verify(token string) (string, time.Time, error) {
+func (tokens fakeTokens) Verify(token string) (SignedIn, error) {
 	user, found := tokens[token]
 	if !found {
-		return "", time.Time{}, errors.New("bad token")
+		return SignedIn{}, errors.New("bad token")
 	}
-	return user.UserID, user.ExpiresAt, nil
+	return user, nil
 }
 
 // fakeClock is a settable time.

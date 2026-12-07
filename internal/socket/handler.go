@@ -65,11 +65,11 @@ func Identify(request *http.Request, tokens changes.TokenVerifier) (callerrole.C
 		if !found {
 			return callerrole.Caller{}, nil, ErrNoIdentity
 		}
-		userID, expiresAt, err := tokens.Verify(token)
+		user, err := tokens.Verify(token)
 		if err != nil {
 			return callerrole.Caller{}, nil, err
 		}
-		return callerrole.Caller{Role: callerrole.Anonymous}, &changes.SignedIn{UserID: userID, ExpiresAt: expiresAt}, nil
+		return callerrole.Caller{Role: callerrole.Anonymous}, &user, nil
 	}
 	return callerrole.Caller{}, nil, ErrNoIdentity
 }

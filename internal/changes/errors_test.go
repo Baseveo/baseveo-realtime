@@ -225,6 +225,6 @@ func TestAuthSaysWhetherTheTokenExpiredOrIsInvalid(t *testing.T) {
 // refusingTokens refuses every token with refusal.
 type refusingTokens struct{ refusal error }
 
-func (tokens refusingTokens) Verify(string) (string, time.Time, error) {
-	return "", time.Time{}, tokens.refusal
+func (tokens refusingTokens) Verify(string) (SignedIn, error) {
+	return SignedIn{}, tokens.refusal
 }

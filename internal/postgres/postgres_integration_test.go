@@ -175,6 +175,34 @@ func TestRowFollowsRowLevelSecurityAndTheFilter(t *testing.T) {
 	}
 }
 
+func TestRowPoliciesReadTheCallersAppMetadata(t *testing.T) {
+	tests := []struct {
+		name        string
+		metadata    string
+		wantVisible bool
+	}{
+		{name: "moderator", metadata: `{"moderator":true}`, wantVisible: true},
+		{name: "other user", metadata: `{"plan":"pro"}`, wantVisible: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, pool, catalog := setUp(t)
+			_, err := pool.Exec(t.Context(), `
+				CREATE POLICY moderators ON realtime_tests.notes FOR SELECT TO authenticated
+					USING ((baseveo.app_metadata()->>'moderator')::boolean)`)
+			require.NoError(t, err)
+			table, err := catalog.Describe(t.Context(), "notes")
+			require.NoError(t, err)
+			caller := callerrole.Caller{Role: callerrole.Authenticated, UserID: bob.UserID, AppMetadata: test.metadata}
+
+			_, visible, err := catalog.Row(t.Context(), caller, table, key1, nil)
+
+			require.NoError(t, err)
+			assert.Equal(t, test.wantVisible, visible)
+		})
+	}
+}
+
 func TestRowReturnsTheRecordAsJSON(t *testing.T) {
 	_, _, catalog := setUp(t)
 	table, err := catalog.Describe(t.Context(), "notes")

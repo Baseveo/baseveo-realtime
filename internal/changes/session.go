@@ -23,6 +23,10 @@ const maximumSubscriptionIDLength = 64
 type SignedIn struct {
 	UserID    string
 	ExpiresAt time.Time
+	// UserMetadata and AppMetadata are the token's metadata objects in compact JSON, empty for
+	// a token issued before decision 0018.
+	UserMetadata string
+	AppMetadata  string
 }
 
 // SessionOptions configure a Session.
@@ -333,7 +337,7 @@ func (session *Session) authenticate(token *string) {
 		session.reply(replyMessage{Type: "authenticated", Role: session.options.Baseline.Role})
 		return
 	}
-	userID, expiresAt, err := session.options.Tokens.Verify(*token)
+	user, err := session.options.Tokens.Verify(*token)
 	if err != nil {
 		session.user = nil
 		refusal := replyMessage{Type: "error", Code: "invalid_token", Reason: "invalid_token", Message: "invalid access token; continuing as " + session.options.Baseline.Role}
@@ -344,8 +348,8 @@ func (session *Session) authenticate(token *string) {
 		session.reply(refusal)
 		return
 	}
-	session.user = &SignedIn{UserID: userID, ExpiresAt: expiresAt}
-	session.reply(replyMessage{Type: "authenticated", Role: callerrole.Authenticated, ExpiresAt: expiresAt.Unix()})
+	session.user = &user
+	session.reply(replyMessage{Type: "authenticated", Role: callerrole.Authenticated, ExpiresAt: user.ExpiresAt.Unix()})
 }
 
 // Caller is who the session acts for right now. Once the user's token expires, the session
@@ -360,7 +364,10 @@ func (session *Session) Caller() callerrole.Caller {
 	if session.user == nil {
 		return session.options.Baseline
 	}
-	return callerrole.Caller{Role: callerrole.Authenticated, UserID: session.user.UserID}
+	return callerrole.Caller{
+		Role: callerrole.Authenticated, UserID: session.user.UserID,
+		UserMetadata: session.user.UserMetadata, AppMetadata: session.user.AppMetadata,
+	}
 }
 
 // matching returns the subscriptions that want change.

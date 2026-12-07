@@ -145,6 +145,18 @@ func TestAuthWithAValidTokenSignsTheUserIn(t *testing.T) {
 	assert.Equal(t, callerrole.Caller{Role: callerrole.Authenticated, UserID: "user-1"}, session.Caller())
 }
 
+func TestASignedInSessionActsWithTheTokensMetadata(t *testing.T) {
+	session := newTestSession(sessionSetup{tokens: fakeTokens{"good": {
+		UserID: "user-1", ExpiresAt: testStart.Add(time.Hour), UserMetadata: `{"name":"Alice"}`, AppMetadata: `{"plan":"pro"}`,
+	}}})
+
+	session.Handle(context.Background(), []byte(`{"type":"auth","access_token":"good"}`))
+
+	assert.Equal(t, callerrole.Caller{
+		Role: callerrole.Authenticated, UserID: "user-1", UserMetadata: `{"name":"Alice"}`, AppMetadata: `{"plan":"pro"}`,
+	}, session.Caller())
+}
+
 func TestAuthWithABadTokenFallsBackToTheAPIKeyRole(t *testing.T) {
 	session := newTestSession(sessionSetup{
 		user:   &SignedIn{UserID: "user-1", ExpiresAt: testStart.Add(time.Hour)},

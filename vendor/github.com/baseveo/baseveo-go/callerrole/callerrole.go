@@ -1,10 +1,12 @@
 // Package callerrole runs work in Postgres as the caller of an API request: in its own
 // transaction, switched to the caller's role, with the caller's identity readable by row
-// level security policies through baseveo.user_id() and baseveo.role().
+// level security policies through baseveo.user_id(), baseveo.role(), baseveo.user_metadata()
+// and baseveo.app_metadata().
 package callerrole
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -24,14 +26,26 @@ const (
 // a user ID.
 var ErrUnknownRole = errors.New("unknown caller role")
 
+// ErrInvalidMetadata reports metadata that is not a JSON object.
+var ErrInvalidMetadata = errors.New("caller metadata must be a JSON object")
+
 // Caller is who sends a request, as the gateway identified them.
 type Caller struct {
 	Role   string
 	UserID string
+	// UserMetadata and AppMetadata are the JSON objects of the caller's access token, or empty
+	// for a caller without one. The user writes UserMetadata; only service_role writes AppMetadata.
+	UserMetadata string
+	AppMetadata  string
 }
 
 // Check reports whether caller can run requests.
 func (caller Caller) Check() error {
+	for _, metadata := range []string{caller.UserMetadata, caller.AppMetadata} {
+		if metadata != "" && !isJSONObject(metadata) {
+			return ErrInvalidMetadata
+		}
+	}
 	switch caller.Role {
 	case Anonymous, Service:
 		return nil
@@ -58,11 +72,20 @@ func Run(ctx context.Context, pool *pgxpool.Pool, caller Caller, statementTimeou
 			return fmt.Errorf("switch role: %w", err)
 		}
 		if _, err := transaction.Exec(ctx,
-			"SELECT set_config('request.role', $1, true), set_config('request.user_id', $2, true), set_config('statement_timeout', $3, true)",
-			caller.Role, caller.UserID, fmt.Sprintf("%dms", statementTimeout.Milliseconds()),
+			`SELECT set_config('request.role', $1, true), set_config('request.user_id', $2, true),
+				set_config('request.user_metadata', $3, true), set_config('request.app_metadata', $4, true),
+				set_config('statement_timeout', $5, true)`,
+			caller.Role, caller.UserID, caller.UserMetadata, caller.AppMetadata, fmt.Sprintf("%dms", statementTimeout.Milliseconds()),
 		); err != nil {
 			return fmt.Errorf("set request settings: %w", err)
 		}
 		return work(transaction)
 	})
+}
+
+// isJSONObject reports whether value is a JSON object. Checking it here keeps a malformed value
+// from failing every policy that reads it, with an error far from its cause.
+func isJSONObject(value string) bool {
+	var object map[string]json.RawMessage
+	return json.Unmarshal([]byte(value), &object) == nil && object != nil
 }

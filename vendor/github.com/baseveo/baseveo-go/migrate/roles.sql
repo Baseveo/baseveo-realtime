@@ -29,4 +29,15 @@ CREATE OR REPLACE FUNCTION baseveo.role() RETURNS text
     LANGUAGE sql STABLE
     AS $$ SELECT nullif(current_setting('request.role', true), '') $$;
 
-GRANT EXECUTE ON FUNCTION baseveo.user_id(), baseveo.role() TO anon, authenticated, service_role;
+-- Metadata of the caller's access token, '{}' without one. Only app_metadata, which service_role
+-- alone writes, may decide access: the user writes user_metadata as they like.
+CREATE OR REPLACE FUNCTION baseveo.user_metadata() RETURNS jsonb
+    LANGUAGE sql STABLE
+    AS $$ SELECT coalesce(nullif(current_setting('request.user_metadata', true), '')::jsonb, '{}'::jsonb) $$;
+
+CREATE OR REPLACE FUNCTION baseveo.app_metadata() RETURNS jsonb
+    LANGUAGE sql STABLE
+    AS $$ SELECT coalesce(nullif(current_setting('request.app_metadata', true), '')::jsonb, '{}'::jsonb) $$;
+
+GRANT EXECUTE ON FUNCTION baseveo.user_id(), baseveo.role(), baseveo.user_metadata(), baseveo.app_metadata()
+    TO anon, authenticated, service_role;

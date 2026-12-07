@@ -56,18 +56,33 @@ func TestVerifyReturnsTheUserAndExpiryOfAValidToken(t *testing.T) {
 	key := signingKey(t, 1)
 	token := sign(t, validClaims(), key)
 
-	userID, expiresAt, err := newVerifier(t, key).Verify(token)
+	user, err := newVerifier(t, key).Verify(token)
 
 	require.NoError(t, err)
-	assert.Equal(t, "user-1", userID)
-	assert.Equal(t, now.Add(time.Hour), expiresAt.UTC())
+	assert.Equal(t, "user-1", user.UserID)
+	assert.Equal(t, now.Add(time.Hour), user.ExpiresAt.UTC())
+	assert.Empty(t, user.UserMetadata)
+	assert.Empty(t, user.AppMetadata)
+}
+
+func TestVerifyReturnsTheMetadataOfTheToken(t *testing.T) {
+	key := signingKey(t, 1)
+	claims := validClaims()
+	claims["user_metadata"] = map[string]any{"name": "Alice"}
+	claims["app_metadata"] = map[string]any{"plan": "pro"}
+
+	user, err := newVerifier(t, key).Verify(sign(t, claims, key))
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"name":"Alice"}`, user.UserMetadata)
+	assert.JSONEq(t, `{"plan":"pro"}`, user.AppMetadata)
 }
 
 func TestVerifyAcceptsATokenSignedWithAnyListedKey(t *testing.T) {
 	previousKey := signingKey(t, 1)
 	token := sign(t, validClaims(), previousKey)
 
-	_, _, err := newVerifier(t, signingKey(t, 2), previousKey).Verify(token)
+	_, err := newVerifier(t, signingKey(t, 2), previousKey).Verify(token)
 
 	require.NoError(t, err)
 }
@@ -89,7 +104,7 @@ func TestVerifyRejectsTokensWithWrongClaims(t *testing.T) {
 			claims := validClaims()
 			claims[test.claim] = test.value
 
-			_, _, err := newVerifier(t, key).Verify(sign(t, claims, key))
+			_, err := newVerifier(t, key).Verify(sign(t, claims, key))
 
 			require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
 		})
@@ -110,7 +125,7 @@ func TestVerifySaysWhenAGenuineTokenExpired(t *testing.T) {
 			claims := validClaims()
 			claims["exp"] = now.Add(-time.Second).Unix()
 
-			_, _, err := newVerifier(t, signingKey(t, 1)).Verify(sign(t, claims, signingKey(t, test.signedBy)))
+			_, err := newVerifier(t, signingKey(t, 1)).Verify(sign(t, claims, signingKey(t, test.signedBy)))
 
 			require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
 			assert.Equal(t, test.expectExpired, errors.Is(err, changes.ErrTokenExpired))
@@ -123,7 +138,7 @@ func TestVerifyRejectsTokensWithoutExpiry(t *testing.T) {
 	claims := validClaims()
 	delete(claims, "exp")
 
-	_, _, err := newVerifier(t, key).Verify(sign(t, claims, key))
+	_, err := newVerifier(t, key).Verify(sign(t, claims, key))
 
 	require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
 }
@@ -131,7 +146,7 @@ func TestVerifyRejectsTokensWithoutExpiry(t *testing.T) {
 func TestVerifyRejectsTokensSignedWithAnUnlistedKey(t *testing.T) {
 	token := sign(t, validClaims(), signingKey(t, 2))
 
-	_, _, err := newVerifier(t, signingKey(t, 1)).Verify(token)
+	_, err := newVerifier(t, signingKey(t, 1)).Verify(token)
 
 	require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
 }
@@ -141,7 +156,7 @@ func TestVerifyRejectsHS256Tokens(t *testing.T) {
 	legacy, err := jwt.NewWithClaims(jwt.SigningMethodHS256, validClaims()).SignedString([]byte("test-secret-of-at-least-thirty-two-bytes"))
 	require.NoError(t, err)
 
-	_, _, err = newVerifier(t, signingKey(t, 1)).Verify(legacy)
+	_, err = newVerifier(t, signingKey(t, 1)).Verify(legacy)
 
 	require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
 }
@@ -150,7 +165,7 @@ func TestVerifyRejectsUnsignedTokens(t *testing.T) {
 	unsigned, err := jwt.NewWithClaims(jwt.SigningMethodNone, validClaims()).SignedString(jwt.UnsafeAllowNoneSignatureType)
 	require.NoError(t, err)
 
-	_, _, err = newVerifier(t, signingKey(t, 1)).Verify(unsigned)
+	_, err = newVerifier(t, signingKey(t, 1)).Verify(unsigned)
 
 	require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
 }

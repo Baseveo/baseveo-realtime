@@ -122,7 +122,7 @@ type Catalog interface {
 
 // TokenVerifier checks user access tokens.
 type TokenVerifier interface {
-	// Verify returns the user ID and the expiry of a valid token. The error of an expired
-	// token wraps ErrTokenExpired.
-	Verify(token string) (userID string, expiresAt time.Time, err error)
+	// Verify returns the user a valid token signs in. The error of an expired token wraps
+	// ErrTokenExpired.
+	Verify(token string) (SignedIn, error)
 }

@@ -22,11 +22,11 @@ var expiry = time.Date(2026, 12, 4, 11, 0, 0, 0, time.UTC)
 // tokens accepts only "good", for user-1.
 type tokens struct{}
 
-func (tokens) Verify(token string) (string, time.Time, error) {
+func (tokens) Verify(token string) (changes.SignedIn, error) {
 	if token != "good" {
-		return "", time.Time{}, errors.New("bad token")
+		return changes.SignedIn{}, errors.New("bad token")
 	}
-	return "user-1", expiry, nil
+	return changes.SignedIn{UserID: "user-1", ExpiresAt: expiry}, nil
 }
 
 func request(role, authorization string) *http.Request {
@@ -187,6 +187,6 @@ func TestUnacceptedMethodsListTheAcceptedOnes(t *testing.T) {
 // expiredTokens refuses every token as expired.
 type expiredTokens struct{}
 
-func (expiredTokens) Verify(string) (string, time.Time, error) {
-	return "", time.Time{}, fmt.Errorf("verify: %w", changes.ErrTokenExpired)
+func (expiredTokens) Verify(string) (changes.SignedIn, error) {
+	return changes.SignedIn{}, fmt.Errorf("verify: %w", changes.ErrTokenExpired)
 }
