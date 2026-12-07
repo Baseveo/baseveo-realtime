@@ -3,6 +3,7 @@ package socket_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -84,4 +85,70 @@ func TestIdentifyRefusesRequestsWithoutAVerifiedIdentity(t *testing.T) {
 			assert.Error(t, err)
 		})
 	}
+}
+
+func TestHandshakeErrorsAnswerInJSON(t *testing.T) {
+	tests := []struct {
+		name           string
+		request        *http.Request
+		expectedStatus int
+		expectedBody   string
+	}{
+		{
+			name: "no identity", request: request("", ""), expectedStatus: http.StatusUnauthorized,
+			expectedBody: `{"error":"unauthorized","reason":"missing_identity","message":"connect through the gateway with a valid apikey and token"}`,
+		},
+		{
+			name: "not a WebSocket", request: request(callerrole.Anonymous, ""), expectedStatus: http.StatusUpgradeRequired,
+			expectedBody: `{"error":"upgrade_required","reason":"not_a_websocket","message":"this endpoint only accepts WebSocket connections: send Connection: Upgrade and Upgrade: websocket","parameter":"Upgrade","expected":["websocket"]}`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+
+			socket.NewHandler(socket.Dependencies{Tokens: tokens{}}).ServeHTTP(recorder, test.request)
+
+			assert.Equal(t, test.expectedStatus, recorder.Code)
+			assert.Equal(t, "nosniff", recorder.Header().Get("X-Content-Type-Options"))
+			assert.JSONEq(t, test.expectedBody, recorder.Body.String())
+		})
+	}
+}
+
+func TestHandshakeWithAnExpiredTokenSaysSo(t *testing.T) {
+	recorder := httptest.NewRecorder()
+
+	socket.NewHandler(socket.Dependencies{Tokens: expiredTokens{}}).ServeHTTP(recorder, request(callerrole.Authenticated, "Bearer old"))
+
+	assert.Equal(t, http.StatusUnauthorized, recorder.Code)
+	assert.JSONEq(t, `{"error":"invalid_token","reason":"token_expired","message":"the access token expired: refresh the session, then connect again"}`, recorder.Body.String())
+}
+
+func TestUnknownRoutesAnswerInJSON(t *testing.T) {
+	recorder := httptest.NewRecorder()
+
+	socket.Routes(socket.NewHandler(socket.Dependencies{Tokens: tokens{}})).ServeHTTP(recorder,
+		httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/nope", nil))
+
+	assert.Equal(t, http.StatusNotFound, recorder.Code)
+	assert.JSONEq(t, `{"error":"not_found","reason":"unknown_route","message":"no route GET /nope","expected":["/websocket"]}`, recorder.Body.String())
+}
+
+func TestUnacceptedMethodsListTheAcceptedOnes(t *testing.T) {
+	recorder := httptest.NewRecorder()
+
+	socket.Routes(socket.NewHandler(socket.Dependencies{Tokens: tokens{}})).ServeHTTP(recorder,
+		httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/websocket", nil))
+
+	assert.Equal(t, http.StatusMethodNotAllowed, recorder.Code)
+	assert.Equal(t, "GET, HEAD", recorder.Header().Get("Allow"))
+	assert.JSONEq(t, `{"error":"method_not_allowed","message":"POST is not accepted on /websocket","expected":["GET","HEAD"]}`, recorder.Body.String())
+}
+
+// expiredTokens refuses every token as expired.
+type expiredTokens struct{}
+
+func (expiredTokens) Verify(string) (string, time.Time, error) {
+	return "", time.Time{}, fmt.Errorf("verify: %w", changes.ErrTokenExpired)
 }

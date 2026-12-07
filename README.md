@@ -34,7 +34,7 @@ Client vers serveur :
 
 `event` vaut `*` (défaut), `INSERT`, `UPDATE` ou `DELETE`. `filter` n'accepte que `colonne=eq.valeur`, comparé selon le type de la colonne. 100 abonnements au plus par connexion, `id` de 1 à 64 caractères.
 
-Serveur vers client : `subscribed`, `unsubscribed`, `authenticated {role, expires_at}`, `pong {ref}`, `error {id?, code, message}` et
+Serveur vers client : `subscribed`, `unsubscribed`, `authenticated {role, expires_at}`, `pong {ref}`, `error {id?, code, reason?, message, parameter?, position?, expected?}` (voir « Erreurs ») et
 
 ```json
 {"type": "change", "id": "1", "table": "notes", "event": "UPDATE",
@@ -43,8 +43,25 @@ Serveur vers client : `subscribed`, `unsubscribed`, `authenticated {role, expire
 
 - `record` est la ligne telle que l'abonné la lit au moment de l'envoi, `null` pour une suppression. Si une transaction suivante l'a déjà supprimée, le changement n'est pas envoyé.
 - `old_record` ne contient que l'ancienne clé primaire, quand le changement l'a supprimée ou modifiée.
-- Codes d'erreur : `invalid_message`, `invalid_filter`, `not_found`, `table_not_published`, `no_primary_key`, `permission_denied`, `duplicate_id`, `too_many_subscriptions`, `invalid_token`, `token_expired` (la connexion repasse au rôle de la clé API ; renvoyer un `auth`), `changes_missed` (flux interrompu : relire les données).
 - Un client trop lent (256 messages en attente) est déconnecté avec le code 1013.
+
+### Erreurs
+
+Format de la décision 0016, avec une différence : dans un message `error` du WebSocket, le cas large est dans `code` (le protocole l'avait avant la décision), pas dans `error`. Champs facultatifs, présents seulement s'ils ont une valeur : `reason` (cas précis), `parameter` (champ du message en cause), `position` (caractère du message où la lecture JSON a échoué, à partir de 1) et `expected` (valeurs acceptées). Un champ inconnu dans un message est refusé.
+
+| `code` | `reason` |
+| --- | --- |
+| `invalid_message` | `invalid_json`, `unknown_type`, `unknown_field`, `invalid_field_type`, `invalid_id`, `invalid_event`, `missing_table` |
+| `not_found` | `unknown_table`, `unknown_subscription` |
+| `table_not_published`, `no_primary_key` | |
+| `invalid_filter` | `invalid_filter_syntax`, `unsupported_operator`, `unknown_column` (colonnes de la table dans `expected`, seulement pour un rôle qui a `SELECT`), `delete_filter_outside_key` (clé primaire dans `expected`) |
+| `permission_denied` | `insufficient_privilege` |
+| `duplicate_id`, `too_many_subscriptions` | |
+| `invalid_token` | `invalid_token`, `token_expired` (rafraîchir la session et renvoyer un `auth`) ; dans les deux cas la connexion repasse au rôle de la clé API |
+| `token_expired` | jeton expiré pendant la connexion : la connexion repasse au rôle de la clé API ; renvoyer un `auth` |
+| `changes_missed` | flux interrompu : relire les données |
+
+La poignée de main répond en JSON au format HTTP de la décision 0016 : `unauthorized` / `missing_identity` (401), `invalid_token` / `token_expired` (401), `upgrade_required` / `not_a_websocket` (426), `not_found` / `unknown_route` (404) et `method_not_allowed` (405, avec `Allow`).
 
 ## Configuration
 

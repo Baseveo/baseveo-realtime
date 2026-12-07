@@ -13,7 +13,7 @@ Service Go de Baseveo : changements de lignes Postgres poussés par WebSocket au
 
 ## Structure
 
-- `internal/changes` : domaine. `Session` (une connexion : identité, abonnements, file d'envoi), `Hub` (distribue un changement aux sessions qui peuvent le voir), interfaces `Catalog` et `TokenVerifier`
+- `internal/changes` : domaine. `Session` (une connexion : identité, abonnements, file d'envoi, erreurs détaillées de la décision 0016), `Hub` (distribue un changement aux sessions qui peuvent le voir), interfaces `Catalog` et `TokenVerifier`
 - `internal/postgres` : `Stream` (réplication logique, slot temporaire, reconnexion), `decoder` (messages pgoutput vers `changes.Change`, retenus jusqu'au commit), `Catalog` (catalogue, droits, relecture de la ligne avec le rôle de l'abonné via `callerrole`), migration de la publication
 - `internal/socket` : poignée de main WebSocket, identité transmise par le gateway, boucles de lecture et d'écriture
 - `internal/accesstoken` : vérification des access tokens par les clés publiques (paquet `accesstoken` de baseveo-go), mêmes règles que le gateway, avec l'expiration en plus
@@ -27,6 +27,7 @@ Service Go de Baseveo : changements de lignes Postgres poussés par WebSocket au
 - Un jeton refusé ou expiré fait repasser la connexion au rôle de la clé API, jamais l'inverse.
 - Les schémas internes (`auth`, `storage`, `realtime`, `baseveo`…) ne sont jamais diffusés : le décodeur ignore tout ce qui n'est pas dans `DB_SCHEMA`.
 - Un client lent est déconnecté plutôt que de ralentir les autres.
+- Les colonnes d'une table ne sont listées dans une erreur (`unknown_column`) qu'après la vérification de `SELECT` : un rôle sans droit de lecture n'apprend pas le schéma de la table.
 
 ## Conventions
 

@@ -27,6 +27,10 @@ const (
 // ErrTableNotFound reports a table that does not exist in the exposed schema.
 var ErrTableNotFound = errors.New("table not found")
 
+// ErrTokenExpired is wrapped by the error of a TokenVerifier for a genuine token whose lifetime
+// is over, so that the client is told to refresh its session rather than to sign in again.
+var ErrTokenExpired = errors.New("access token expired")
+
 // Column is a column value as Postgres's text output gives it.
 type Column struct {
 	Name  string
@@ -118,6 +122,7 @@ type Catalog interface {
 
 // TokenVerifier checks user access tokens.
 type TokenVerifier interface {
-	// Verify returns the user ID and the expiry of a valid token.
+	// Verify returns the user ID and the expiry of a valid token. The error of an expired
+	// token wraps ErrTokenExpired.
 	Verify(token string) (userID string, expiresAt time.Time, err error)
 }

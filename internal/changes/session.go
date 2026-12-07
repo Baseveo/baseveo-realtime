@@ -1,13 +1,18 @@
 package changes
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/baseveo/baseveo-go/callerrole"
 )
@@ -66,6 +71,9 @@ func (session *Session) Outbox() <-chan []byte { return session.outbox }
 // Overflowed is closed when the client fell too far behind and must be disconnected.
 func (session *Session) Overflowed() <-chan struct{} { return session.overflow }
 
+// messageFields are the JSON names of clientMessage's fields, for the unknown_field error.
+var messageFields = []string{"type", "id", "table", "event", "filter", "access_token", "ref"}
+
 type clientMessage struct {
 	Type        string  `json:"type"`
 	ID          string  `json:"id"`
@@ -76,21 +84,35 @@ type clientMessage struct {
 	Ref         string  `json:"ref"`
 }
 
+// replyMessage is every message the server sends. An error carries the fields of decision
+// 0016, except that its broad kind is in code rather than error: the protocol had code first.
 type replyMessage struct {
-	Type      string `json:"type"`
-	ID        string `json:"id,omitempty"`
-	Ref       string `json:"ref,omitempty"`
-	Code      string `json:"code,omitempty"`
-	Message   string `json:"message,omitempty"`
-	Role      string `json:"role,omitempty"`
-	ExpiresAt int64  `json:"expires_at,omitempty"`
+	Type      string   `json:"type"`
+	ID        string   `json:"id,omitempty"`
+	Ref       string   `json:"ref,omitempty"`
+	Code      string   `json:"code,omitempty"`
+	Reason    string   `json:"reason,omitempty"`
+	Message   string   `json:"message,omitempty"`
+	Parameter string   `json:"parameter,omitempty"`
+	Position  int      `json:"position,omitempty"`
+	Expected  []string `json:"expected,omitempty"`
+	Role      string   `json:"role,omitempty"`
+	ExpiresAt int64    `json:"expires_at,omitempty"`
 }
+
+// messageTypes are the types of the messages a client may send.
+var messageTypes = []string{"subscribe", "unsubscribe", "auth", "ping"}
+
+// events are the values a subscription's event accepts.
+var events = []string{string(AnyEvent), string(Insert), string(Update), string(Delete)}
 
 // Handle processes one message from the client and queues the reply.
 func (session *Session) Handle(ctx context.Context, raw []byte) {
 	var message clientMessage
-	if err := json.Unmarshal(raw, &message); err != nil {
-		session.reply(replyMessage{Type: "error", Code: "invalid_message", Message: "messages must be JSON objects with a type"})
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&message); err != nil {
+		session.reply(decodingError(raw, err))
 		return
 	}
 	switch message.Type {
@@ -103,8 +125,42 @@ func (session *Session) Handle(ctx context.Context, raw []byte) {
 	case "ping":
 		session.reply(replyMessage{Type: "pong", Ref: message.Ref})
 	default:
-		session.reply(replyMessage{Type: "error", Code: "invalid_message", Message: fmt.Sprintf("unknown message type %q", message.Type)})
+		session.reply(replyMessage{
+			Type: "error", Code: "invalid_message", Reason: "unknown_type", Parameter: "type",
+			Message: fmt.Sprintf("unknown message type %q", message.Type), Expected: messageTypes,
+		})
 	}
+}
+
+// decodingError says why a message could not be read, in the same terms as the HTTP services.
+func decodingError(raw []byte, err error) replyMessage {
+	invalidJSON := replyMessage{Type: "error", Code: "invalid_message", Reason: "invalid_json", Message: "messages must be JSON objects with a type"}
+	var syntaxError *json.SyntaxError
+	var typeError *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &syntaxError):
+		if syntaxError.Offset > 0 && int(syntaxError.Offset) <= len(raw) {
+			invalidJSON.Position = utf8.RuneCount(raw[:syntaxError.Offset])
+		}
+		return invalidJSON
+	case errors.As(err, &typeError) && typeError.Field != "":
+		return replyMessage{
+			Type: "error", Code: "invalid_message", Reason: "invalid_field_type", Parameter: typeError.Field,
+			Message: fmt.Sprintf("field %q must be a string", typeError.Field),
+		}
+	}
+	// encoding/json has no typed error for an unknown field, only this stable message.
+	if quoted, found := strings.CutPrefix(err.Error(), "json: unknown field "); found {
+		name, unquoteErr := strconv.Unquote(quoted)
+		if unquoteErr == nil {
+			return replyMessage{
+				Type: "error", Code: "invalid_message", Reason: "unknown_field", Parameter: name,
+				Message: fmt.Sprintf("unknown field %q", name), Expected: messageFields,
+			}
+		}
+	}
+	// An empty message, an array or a string: not an object at all.
+	return invalidJSON
 }
 
 func (session *Session) subscribe(ctx context.Context, message clientMessage) {
@@ -112,7 +168,10 @@ func (session *Session) subscribe(ctx context.Context, message clientMessage) {
 	if err != nil {
 		var refusal *refusalError
 		if errors.As(err, &refusal) {
-			session.reply(replyMessage{Type: "error", ID: message.ID, Code: refusal.code, Message: refusal.message})
+			session.reply(replyMessage{
+				Type: "error", ID: message.ID, Code: refusal.code, Reason: refusal.reason,
+				Message: refusal.message, Parameter: refusal.parameter, Expected: refusal.expected,
+			})
 			return
 		}
 		session.reply(replyMessage{Type: "error", ID: message.ID, Code: "internal_error", Message: "the subscription could not be checked"})
@@ -122,7 +181,10 @@ func (session *Session) subscribe(ctx context.Context, message clientMessage) {
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
 	if _, taken := session.subscriptions[subscription.ID]; taken {
-		session.reply(replyMessage{Type: "error", ID: subscription.ID, Code: "duplicate_id", Message: "a subscription with this id exists"})
+		session.reply(replyMessage{
+			Type: "error", ID: subscription.ID, Code: "duplicate_id", Parameter: "id",
+			Message: fmt.Sprintf("a subscription with id %q exists", subscription.ID),
+		})
 		return
 	}
 	if len(session.subscriptions) >= session.options.MaxSubscriptions {
@@ -134,15 +196,19 @@ func (session *Session) subscribe(ctx context.Context, message clientMessage) {
 }
 
 // refusalError is a subscription refused for a reason the client can fix.
-type refusalError struct{ code, message string }
+type refusalError struct {
+	code, reason, parameter, message string
+	expected                         []string
+}
 
 func (refusal *refusalError) Error() string { return refusal.code + ": " + refusal.message }
 
-func refuse(code, message string) error { return &refusalError{code: code, message: message} }
-
 func (session *Session) validate(ctx context.Context, message clientMessage) (Subscription, error) {
 	if message.ID == "" || len(message.ID) > maximumSubscriptionIDLength {
-		return Subscription{}, refuse("invalid_message", fmt.Sprintf("id must have 1 to %d characters", maximumSubscriptionIDLength))
+		return Subscription{}, &refusalError{
+			code: "invalid_message", reason: "invalid_id", parameter: "id",
+			message: fmt.Sprintf("id must have 1 to %d characters", maximumSubscriptionIDLength),
+		}
 	}
 	subscription := Subscription{ID: message.ID, Table: message.Table, Event: Event(message.Event)}
 	if subscription.Event == "" {
@@ -151,7 +217,13 @@ func (session *Session) validate(ctx context.Context, message clientMessage) (Su
 	switch subscription.Event {
 	case AnyEvent, Insert, Update, Delete:
 	default:
-		return Subscription{}, refuse("invalid_message", "event must be *, INSERT, UPDATE or DELETE")
+		return Subscription{}, &refusalError{
+			code: "invalid_message", reason: "invalid_event", parameter: "event",
+			message: fmt.Sprintf("unknown event %q", message.Event), expected: events,
+		}
+	}
+	if message.Table == "" {
+		return Subscription{}, &refusalError{code: "invalid_message", reason: "missing_table", parameter: "table", message: "table is required"}
 	}
 	if message.Filter != "" {
 		filter, err := parseFilter(message.Filter)
@@ -163,38 +235,56 @@ func (session *Session) validate(ctx context.Context, message clientMessage) (Su
 
 	table, err := session.options.Catalog.Describe(ctx, message.Table)
 	if errors.Is(err, ErrTableNotFound) {
-		return Subscription{}, refuse("not_found", fmt.Sprintf("no table %q", message.Table))
+		return Subscription{}, &refusalError{code: "not_found", reason: "unknown_table", parameter: "table", message: fmt.Sprintf("no table %q", message.Table)}
 	}
 	if err != nil {
 		return Subscription{}, err
 	}
 	if !table.Published {
-		return Subscription{}, refuse("table_not_published", fmt.Sprintf("add the table to the publication: ALTER PUBLICATION baseveo_realtime ADD TABLE %s", message.Table))
-	}
-	if len(table.Key) == 0 {
-		return Subscription{}, refuse("no_primary_key", fmt.Sprintf("table %q needs a primary key to identify the changed rows", message.Table))
-	}
-	if subscription.Filter != nil {
-		if _, known := table.Columns[subscription.Filter.Column]; !known {
-			return Subscription{}, refuse("invalid_filter", fmt.Sprintf("no column %q", subscription.Filter.Column))
+		return Subscription{}, &refusalError{
+			code: "table_not_published", parameter: "table",
+			message: fmt.Sprintf("add the table to the publication: ALTER PUBLICATION baseveo_realtime ADD TABLE %s", message.Table),
 		}
 	}
-	mayRead, err := session.options.Catalog.MayRead(ctx, session.Caller().Role, message.Table)
+	if len(table.Key) == 0 {
+		return Subscription{}, &refusalError{
+			code: "no_primary_key", parameter: "table", message: fmt.Sprintf("table %q needs a primary key to identify the changed rows", message.Table),
+		}
+	}
+	caller := session.Caller()
+	mayRead, err := session.options.Catalog.MayRead(ctx, caller.Role, message.Table)
 	if err != nil {
 		return Subscription{}, err
 	}
 	if !mayRead {
-		return Subscription{}, refuse("permission_denied", fmt.Sprintf("no SELECT on %q", message.Table))
+		return Subscription{}, &refusalError{
+			code: "permission_denied", reason: "insufficient_privilege", parameter: "table",
+			message: fmt.Sprintf("the %s role has no SELECT on %q", caller.Role, message.Table),
+		}
+	}
+	// Checked after the privilege, so that only a role that may read the table learns its columns.
+	if subscription.Filter != nil {
+		if _, known := table.Columns[subscription.Filter.Column]; !known {
+			return Subscription{}, &refusalError{
+				code: "invalid_filter", reason: "unknown_column", parameter: "filter",
+				message:  fmt.Sprintf("table %q has no column %q", message.Table, subscription.Filter.Column),
+				expected: slices.Sorted(maps.Keys(table.Columns)),
+			}
+		}
 	}
 	// Delivery checks this again for every delete, since the caller can change; refusing here
 	// tells the client at once that such a subscription would receive nothing.
 	if subscription.Event == Delete && filtersOutsideKey(table, subscription.Filter) {
-		seesAllRows, err := session.options.Catalog.SeesAllRows(ctx, session.Caller().Role, message.Table)
+		seesAllRows, err := session.options.Catalog.SeesAllRows(ctx, caller.Role, message.Table)
 		if err != nil {
 			return Subscription{}, err
 		}
 		if !seesAllRows {
-			return Subscription{}, refuse("invalid_filter", fmt.Sprintf("%q uses row level security: a DELETE subscription may only filter on its primary key", message.Table))
+			return Subscription{}, &refusalError{
+				code: "invalid_filter", reason: "delete_filter_outside_key", parameter: "filter",
+				message:  fmt.Sprintf("%q uses row level security: a DELETE subscription may only filter on its primary key", message.Table),
+				expected: table.Key,
+			}
 		}
 	}
 	return subscription, nil
@@ -203,9 +293,17 @@ func (session *Session) validate(ctx context.Context, message clientMessage) (Su
 // parseFilter reads "column=eq.value", the only filter supported so far.
 func parseFilter(value string) (Filter, error) {
 	column, expression, found := strings.Cut(value, "=")
-	argument, isEquality := strings.CutPrefix(expression, "eq.")
-	if !found || column == "" || !isEquality {
-		return Filter{}, refuse("invalid_filter", "filter must look like column=eq.value")
+	operator, argument, hasOperator := strings.Cut(expression, ".")
+	if !found || column == "" || !hasOperator {
+		return Filter{}, &refusalError{
+			code: "invalid_filter", reason: "invalid_filter_syntax", parameter: "filter", message: "filter must look like column=eq.value",
+		}
+	}
+	if operator != "eq" {
+		return Filter{}, &refusalError{
+			code: "invalid_filter", reason: "unsupported_operator", parameter: "filter",
+			message: fmt.Sprintf("operator %q is not supported: filters only compare with eq", operator), expected: []string{"eq"},
+		}
 	}
 	return Filter{Column: column, Value: argument}, nil
 }
@@ -214,7 +312,10 @@ func (session *Session) unsubscribe(id string) {
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
 	if _, found := session.subscriptions[id]; !found {
-		session.reply(replyMessage{Type: "error", ID: id, Code: "not_found", Message: "no subscription with this id"})
+		session.reply(replyMessage{
+			Type: "error", ID: id, Code: "not_found", Reason: "unknown_subscription", Parameter: "id",
+			Message: fmt.Sprintf("no subscription with id %q", id),
+		})
 		return
 	}
 	delete(session.subscriptions, id)
@@ -234,7 +335,12 @@ func (session *Session) authenticate(token *string) {
 	userID, expiresAt, err := session.options.Tokens.Verify(*token)
 	if err != nil {
 		session.user = nil
-		session.reply(replyMessage{Type: "error", Code: "invalid_token", Message: "invalid or expired access token; continuing as " + session.options.Baseline.Role})
+		refusal := replyMessage{Type: "error", Code: "invalid_token", Reason: "invalid_token", Message: "invalid access token; continuing as " + session.options.Baseline.Role}
+		if errors.Is(err, ErrTokenExpired) {
+			refusal.Reason = "token_expired"
+			refusal.Message = "the access token expired: refresh the session and send the new one; continuing as " + session.options.Baseline.Role
+		}
+		session.reply(refusal)
 		return
 	}
 	session.user = &SignedIn{UserID: userID, ExpiresAt: expiresAt}

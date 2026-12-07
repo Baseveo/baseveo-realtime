@@ -79,8 +79,7 @@ func run() error {
 	// Health checks stay outside the guard: they carry no identity and reveal nothing.
 	router := http.NewServeMux()
 	router.Handle("GET /healthz", health.NewHandler("realtime"))
-	api := http.NewServeMux()
-	api.Handle("GET /websocket", socket.NewHandler(socket.Dependencies{
+	api := socket.Routes(socket.NewHandler(socket.Dependencies{
 		Hub:              hub,
 		Catalog:          catalog,
 		Tokens:           tokens,

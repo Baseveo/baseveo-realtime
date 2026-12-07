@@ -1,6 +1,7 @@
 package accesstoken_test
 
 import (
+	"errors"
 	"math/rand/v2"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 
 	basetoken "github.com/baseveo/baseveo-go/accesstoken"
 	"github.com/baseveo/baseveo-realtime/internal/accesstoken"
+	"github.com/baseveo/baseveo-realtime/internal/changes"
 )
 
 const issuer = "baseveo-auth"
@@ -90,6 +92,28 @@ func TestVerifyRejectsTokensWithWrongClaims(t *testing.T) {
 			_, _, err := newVerifier(t, key).Verify(sign(t, claims, key))
 
 			require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
+		})
+	}
+}
+
+func TestVerifySaysWhenAGenuineTokenExpired(t *testing.T) {
+	tests := []struct {
+		name          string
+		signedBy      byte
+		expectExpired bool
+	}{
+		{name: "genuine", signedBy: 1, expectExpired: true},
+		{name: "forged", signedBy: 2, expectExpired: false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			claims := validClaims()
+			claims["exp"] = now.Add(-time.Second).Unix()
+
+			_, _, err := newVerifier(t, signingKey(t, 1)).Verify(sign(t, claims, signingKey(t, test.signedBy)))
+
+			require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
+			assert.Equal(t, test.expectExpired, errors.Is(err, changes.ErrTokenExpired))
 		})
 	}
 }
