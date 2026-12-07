@@ -53,7 +53,7 @@ Format de la décision 0016, avec une différence : dans un message `error` du W
 | --- | --- |
 | `invalid_message` | `invalid_json`, `unknown_type`, `unknown_field`, `invalid_field_type`, `invalid_id`, `invalid_event`, `missing_table` |
 | `not_found` | `unknown_table`, `unknown_subscription` |
-| `table_not_published`, `no_primary_key` | |
+| `table_not_published`, `no_primary_key` | seulement pour un rôle qui a `SELECT` : les autres reçoivent `permission_denied` |
 | `invalid_filter` | `invalid_filter_syntax`, `unsupported_operator`, `unknown_column` (colonnes de la table dans `expected`, seulement pour un rôle qui a `SELECT`), `delete_filter_outside_key` (clé primaire dans `expected`) |
 | `permission_denied` | `insufficient_privilege` |
 | `duplicate_id`, `too_many_subscriptions` | |
@@ -61,7 +61,7 @@ Format de la décision 0016, avec une différence : dans un message `error` du W
 | `token_expired` | jeton expiré pendant la connexion : la connexion repasse au rôle de la clé API ; renvoyer un `auth` |
 | `changes_missed` | flux interrompu : relire les données |
 
-La poignée de main répond en JSON au format HTTP de la décision 0016 : `unauthorized` / `missing_identity` (401), `invalid_token` / `token_expired` (401), `upgrade_required` / `not_a_websocket` (426), `not_found` / `unknown_route` (404) et `method_not_allowed` (405, avec `Allow`).
+La poignée de main répond en JSON au format HTTP de la décision 0016 : `unauthorized` / `missing_identity` (401), `invalid_token` / `token_expired` (401), `upgrade_required` / `not_a_websocket` ou `unsupported_websocket_version` (426, seule la version 13 est acceptée), `invalid_handshake` / `missing_websocket_key` (400), `not_found` / `unknown_route` (404) et `method_not_allowed` (405, avec `Allow`).
 
 ## Configuration
 

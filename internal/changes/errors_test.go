@@ -148,6 +148,29 @@ func TestAnUnknownColumnIsNotListedToARoleWithoutSelect(t *testing.T) {
 	assert.NotContains(t, messages[0], "expected")
 }
 
+func TestARoleWithoutSelectLearnsNothingAboutTheTable(t *testing.T) {
+	tests := []struct {
+		name  string
+		table string
+	}{
+		{name: "outside the publication", table: "private"},
+		{name: "without a primary key", table: "log"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			catalog := newCatalog()
+			catalog.readers[test.table] = []string{callerrole.Service}
+			session := newTestSession(sessionSetup{catalog: catalog})
+
+			session.Handle(context.Background(), []byte(`{"type":"subscribe","id":"a","table":"`+test.table+`"}`))
+
+			messages := drain(session)
+			require.Len(t, messages, 1)
+			assert.Equal(t, "permission_denied", messages[0]["code"])
+		})
+	}
+}
+
 func TestADeleteFilterOutsideTheKeyListsTheKey(t *testing.T) {
 	session := newTestSession(sessionSetup{})
 

@@ -240,17 +240,8 @@ func (session *Session) validate(ctx context.Context, message clientMessage) (Su
 	if err != nil {
 		return Subscription{}, err
 	}
-	if !table.Published {
-		return Subscription{}, &refusalError{
-			code: "table_not_published", parameter: "table",
-			message: fmt.Sprintf("add the table to the publication: ALTER PUBLICATION baseveo_realtime ADD TABLE %s", message.Table),
-		}
-	}
-	if len(table.Key) == 0 {
-		return Subscription{}, &refusalError{
-			code: "no_primary_key", parameter: "table", message: fmt.Sprintf("table %q needs a primary key to identify the changed rows", message.Table),
-		}
-	}
+	// Checked before anything else about the table, so that only a role that may read it learns
+	// whether it is published, has a primary key, or which columns it has.
 	caller := session.Caller()
 	mayRead, err := session.options.Catalog.MayRead(ctx, caller.Role, message.Table)
 	if err != nil {
@@ -262,7 +253,17 @@ func (session *Session) validate(ctx context.Context, message clientMessage) (Su
 			message: fmt.Sprintf("the %s role has no SELECT on %q", caller.Role, message.Table),
 		}
 	}
-	// Checked after the privilege, so that only a role that may read the table learns its columns.
+	if !table.Published {
+		return Subscription{}, &refusalError{
+			code: "table_not_published", parameter: "table",
+			message: fmt.Sprintf("add the table to the publication: ALTER PUBLICATION baseveo_realtime ADD TABLE %s", message.Table),
+		}
+	}
+	if len(table.Key) == 0 {
+		return Subscription{}, &refusalError{
+			code: "no_primary_key", parameter: "table", message: fmt.Sprintf("table %q needs a primary key to identify the changed rows", message.Table),
+		}
+	}
 	if subscription.Filter != nil {
 		if _, known := table.Columns[subscription.Filter.Column]; !known {
 			return Subscription{}, &refusalError{

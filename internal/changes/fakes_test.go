@@ -130,6 +130,8 @@ func newCatalog() *fakeCatalog {
 		readers: map[string][]string{
 			"notes": {callerrole.Anonymous, callerrole.Authenticated},
 			"log":   {callerrole.Anonymous},
+			// private is readable, so that its refusal is about the publication, not the privilege.
+			"private": {callerrole.Anonymous, callerrole.Authenticated},
 		},
 	}
 }

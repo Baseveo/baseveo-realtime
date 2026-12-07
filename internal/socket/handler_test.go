@@ -116,6 +116,44 @@ func TestHandshakeErrorsAnswerInJSON(t *testing.T) {
 	}
 }
 
+func TestBrokenWebSocketHandshakesAnswerInJSON(t *testing.T) {
+	tests := []struct {
+		name           string
+		version        string
+		key            string
+		expectedStatus int
+		expectedBody   string
+	}{
+		{
+			name: "old protocol version", version: "8", key: "dGhlIHNhbXBsZSBub25jZQ==", expectedStatus: http.StatusUpgradeRequired,
+			expectedBody: `{"error":"upgrade_required","reason":"unsupported_websocket_version","parameter":"Sec-WebSocket-Version",
+				"message":"only version 13 of the WebSocket protocol is supported","expected":["13"]}`,
+		},
+		{
+			name: "no key", version: "13", key: "", expectedStatus: http.StatusBadRequest,
+			expectedBody: `{"error":"invalid_handshake","reason":"missing_websocket_key","parameter":"Sec-WebSocket-Key",
+				"message":"the handshake needs a Sec-WebSocket-Key header"}`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			upgrade := request(callerrole.Anonymous, "")
+			upgrade.Header.Set("Connection", "Upgrade")
+			upgrade.Header.Set("Upgrade", "websocket")
+			upgrade.Header.Set("Sec-WebSocket-Version", test.version)
+			if test.key != "" {
+				upgrade.Header.Set("Sec-WebSocket-Key", test.key)
+			}
+			recorder := httptest.NewRecorder()
+
+			socket.NewHandler(socket.Dependencies{Tokens: tokens{}}).ServeHTTP(recorder, upgrade)
+
+			assert.Equal(t, test.expectedStatus, recorder.Code)
+			assert.JSONEq(t, test.expectedBody, recorder.Body.String())
+		})
+	}
+}
+
 func TestHandshakeWithAnExpiredTokenSaysSo(t *testing.T) {
 	recorder := httptest.NewRecorder()
 

@@ -99,6 +99,23 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		return
 	}
 
+	// websocket.Accept would also answer these in plain text.
+	if request.Header.Get("Sec-WebSocket-Version") != "13" {
+		writer.Header().Set("Sec-WebSocket-Version", "13")
+		httperror.Write(writer, http.StatusUpgradeRequired, httperror.Response{
+			Error: "upgrade_required", Reason: "unsupported_websocket_version", Parameter: "Sec-WebSocket-Version", Expected: []string{"13"},
+			Message: "only version 13 of the WebSocket protocol is supported",
+		})
+		return
+	}
+	if request.Header.Get("Sec-WebSocket-Key") == "" {
+		httperror.Write(writer, http.StatusBadRequest, httperror.Response{
+			Error: "invalid_handshake", Reason: "missing_websocket_key", Parameter: "Sec-WebSocket-Key",
+			Message: "the handshake needs a Sec-WebSocket-Key header",
+		})
+		return
+	}
+
 	// The origin is not checked: the connection carries no cookie or other ambient credential,
 	// only the API key and token the page itself sends, so another site gains nothing by
 	// opening it from a visitor's browser.
