@@ -53,7 +53,7 @@ Client vers serveur :
 
 Abonnement : `event` vaut `*` (défaut), `INSERT`, `UPDATE` ou `DELETE`. `filter` n'accepte que `colonne=eq.valeur`, comparé selon le type de la colonne.
 
-Canal : `topic` de 1 à 255 octets ; un canal public et un canal privé du même `topic` sont distincts. `self` renvoie à l'expéditeur ses propres broadcasts. `presence_key` (facultatif, tiré au hasard sinon) regroupe les présences d'un même client sur plusieurs connexions. `payload` est un objet JSON, `{}` par défaut ; une présence fait 4 Kio au plus. Un `broadcast`, `track` ou `untrack` qui porte un `ref` reçoit `ack {id, ref}`.
+Canal : `topic` de 1 à 255 octets ; un canal public et un canal privé du même `topic` sont distincts. `self` renvoie à l'expéditeur ses propres broadcasts. `presence_key` (facultatif, tiré au hasard sinon) regroupe les présences d'un même client sur plusieurs connexions. `payload` est un objet JSON, `{}` par défaut ; une présence fait 4 Kio au plus. Un `broadcast`, `track` ou `untrack` qui porte un `ref` reçoit `ack {id, ref}` ; une erreur sur un message de canal reprend aussi son `ref`.
 
 Abonnements et canaux partagent les `id` (1 à 64 caractères) et la limite de 100 par connexion. Un client envoie 100 messages par seconde au plus ; au-delà, le message est perdu et le serveur répond `rate_limited`.
 

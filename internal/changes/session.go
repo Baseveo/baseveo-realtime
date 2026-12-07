@@ -171,7 +171,7 @@ func (session *Session) Handle(ctx context.Context, raw []byte) {
 	case "join":
 		session.join(ctx, message)
 	case "leave":
-		session.leave(message.ID)
+		session.leave(message)
 	case "broadcast":
 		session.broadcast(message)
 	case "track":

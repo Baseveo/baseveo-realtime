@@ -148,6 +148,16 @@ func TestBroadcastRefusesWhatTheClientCanFix(t *testing.T) {
 	}
 }
 
+func TestARefusedSendCarriesItsRef(t *testing.T) {
+	session := newTestSession(sessionSetup{})
+	handle(session, `{"type":"join","id":"a","topic":"room"}`)
+	drain(session)
+
+	handle(session, `{"type":"broadcast","id":"a","event":"","ref":"5"}`)
+
+	assert.Equal(t, "5", drain(session)[0]["ref"])
+}
+
 func TestSendingWithoutTheRightIsRefused(t *testing.T) {
 	tests := []struct {
 		name       string

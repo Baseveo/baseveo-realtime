@@ -37,7 +37,7 @@ func (session *Session) mayTakeLocked(id string) bool {
 
 func (session *Session) join(ctx context.Context, message clientMessage) {
 	if refusal := checkJoin(message); refusal != nil {
-		session.refuse(message.ID, refusal)
+		session.refuse(message, refusal)
 		return
 	}
 	// Held from the rights check to the join, so a change of caller in between is not missed.
@@ -53,14 +53,14 @@ func (session *Session) join(ctx context.Context, message clientMessage) {
 			return
 		}
 		if !rights.MayJoin() {
-			session.refuse(message.ID, &refusalError{
+			session.refuse(message, &refusalError{
 				code: "permission_denied", reason: "channel_access_denied", parameter: "topic",
 				message: fmt.Sprintf("no policy on realtime.messages lets the %s role receive in channel %q", session.Caller().Role, message.Topic),
 			})
 			return
 		}
 	} else if !session.options.PublicChannels {
-		session.refuse(message.ID, &refusalError{
+		session.refuse(message, &refusalError{
 			code: "permission_denied", reason: "public_channels_disabled", parameter: "private", expected: []string{"true"},
 			message: "this project only allows private channels: join with private set to true",
 		})
@@ -106,26 +106,26 @@ func isName(value string, maximum int) bool {
 		strings.IndexFunc(value, unicode.IsControl) < 0
 }
 
-func (session *Session) leave(id string) {
+func (session *Session) leave(message clientMessage) {
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
-	membership, found := session.memberships[id]
+	membership, found := session.memberships[message.ID]
 	if !found {
-		session.replyUnknownChannel(id)
+		session.replyUnknownChannel(message)
 		return
 	}
-	delete(session.memberships, id)
+	delete(session.memberships, message.ID)
 	membership.Leave()
-	session.reply(replyMessage{Type: "left", ID: id})
+	session.reply(replyMessage{Type: "left", ID: message.ID})
 }
 
 func (session *Session) broadcast(message clientMessage) {
-	membership, found := session.membership(message.ID)
+	membership, found := session.membership(message)
 	if !found {
 		return
 	}
 	if !isName(message.Event, maximumEventLength) {
-		session.refuse(message.ID, &refusalError{
+		session.refuse(message, &refusalError{
 			code: "invalid_message", reason: "invalid_event", parameter: "event",
 			message: fmt.Sprintf("event must have 1 to %d bytes, without control characters", maximumEventLength),
 		})
@@ -133,11 +133,11 @@ func (session *Session) broadcast(message clientMessage) {
 	}
 	payload, refusal := objectPayload(message.Payload)
 	if refusal != nil {
-		session.refuse(message.ID, refusal)
+		session.refuse(message, refusal)
 		return
 	}
 	if errors.Is(membership.Broadcast(message.Event, payload), channels.ErrNotAllowed) {
-		session.refuse(message.ID, &refusalError{
+		session.refuse(message, &refusalError{
 			code: "permission_denied", reason: "broadcast_not_allowed",
 			message: "no policy on realtime.messages lets this caller send broadcasts in this channel",
 		})
@@ -147,24 +147,24 @@ func (session *Session) broadcast(message clientMessage) {
 }
 
 func (session *Session) track(message clientMessage) {
-	membership, found := session.membership(message.ID)
+	membership, found := session.membership(message)
 	if !found {
 		return
 	}
 	payload, refusal := objectPayload(message.Payload)
 	if refusal != nil {
-		session.refuse(message.ID, refusal)
+		session.refuse(message, refusal)
 		return
 	}
 	if len(payload) > maximumPresenceBytes {
-		session.refuse(message.ID, &refusalError{
+		session.refuse(message, &refusalError{
 			code: "invalid_message", reason: "payload_too_large", parameter: "payload",
 			message: fmt.Sprintf("a presence holds at most %d bytes of JSON", maximumPresenceBytes),
 		})
 		return
 	}
 	if errors.Is(membership.Track(payload), channels.ErrNotAllowed) {
-		session.refuse(message.ID, &refusalError{
+		session.refuse(message, &refusalError{
 			code: "permission_denied", reason: "presence_not_allowed",
 			message: "no policy on realtime.messages lets this caller share its presence in this channel",
 		})
@@ -174,7 +174,7 @@ func (session *Session) track(message clientMessage) {
 }
 
 func (session *Session) untrack(message clientMessage) {
-	membership, found := session.membership(message.ID)
+	membership, found := session.membership(message)
 	if !found {
 		return
 	}
@@ -206,27 +206,29 @@ func objectPayload(raw json.RawMessage) (json.RawMessage, *refusalError) {
 	return compacted.Bytes(), nil
 }
 
-// membership returns the channel with id, or replies that there is none.
-func (session *Session) membership(id string) (*channels.Membership, bool) {
+// membership returns the channel message is for, or replies that there is none.
+func (session *Session) membership(message clientMessage) (*channels.Membership, bool) {
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
-	membership, found := session.memberships[id]
+	membership, found := session.memberships[message.ID]
 	if !found {
-		session.replyUnknownChannel(id)
+		session.replyUnknownChannel(message)
 	}
 	return membership, found
 }
 
-func (session *Session) replyUnknownChannel(id string) {
+func (session *Session) replyUnknownChannel(message clientMessage) {
 	session.reply(replyMessage{
-		Type: "error", ID: id, Code: "not_found", Reason: "unknown_channel", Parameter: "id",
-		Message: fmt.Sprintf("no channel with id %q: join it first", id),
+		Type: "error", ID: message.ID, Ref: message.Ref, Code: "not_found", Reason: "unknown_channel", Parameter: "id",
+		Message: fmt.Sprintf("no channel with id %q: join it first", message.ID),
 	})
 }
 
-func (session *Session) refuse(id string, refusal *refusalError) {
+// refuse replies to message with the refusal, carrying its ref so the client can tell which
+// send failed.
+func (session *Session) refuse(message clientMessage, refusal *refusalError) {
 	session.reply(replyMessage{
-		Type: "error", ID: id, Code: refusal.code, Reason: refusal.reason,
+		Type: "error", ID: message.ID, Ref: message.Ref, Code: refusal.code, Reason: refusal.reason,
 		Message: refusal.message, Parameter: refusal.parameter, Expected: refusal.expected,
 	})
 }
