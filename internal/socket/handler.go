@@ -3,7 +3,6 @@ package socket
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net"
@@ -14,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/baseveo/baseveo-go/callerrole"
+	"github.com/baseveo/baseveo-go/httperror"
 	"github.com/baseveo/baseveo-realtime/internal/changes"
 )
 
@@ -79,20 +79,20 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	baseline, user, err := Identify(request, handler.dependencies.Tokens)
 	if errors.Is(err, changes.ErrTokenExpired) {
 		// The gateway lets a token through until its last second; it may expire on the way here.
-		writeError(writer, http.StatusUnauthorized, errorResponse{
+		httperror.Write(writer, http.StatusUnauthorized, httperror.Response{
 			Error: "invalid_token", Reason: "token_expired", Message: "the access token expired: refresh the session, then connect again",
 		})
 		return
 	}
 	if err != nil {
-		writeError(writer, http.StatusUnauthorized, errorResponse{
+		httperror.Write(writer, http.StatusUnauthorized, httperror.Response{
 			Error: "unauthorized", Reason: "missing_identity", Message: "connect through the gateway with a valid apikey and token",
 		})
 		return
 	}
 	if !isWebSocketUpgrade(request) {
 		// websocket.Accept would answer in plain text.
-		writeError(writer, http.StatusUpgradeRequired, errorResponse{
+		httperror.Write(writer, http.StatusUpgradeRequired, httperror.Response{
 			Error: "upgrade_required", Reason: "not_a_websocket", Parameter: "Upgrade", Expected: []string{"websocket"},
 			Message: "this endpoint only accepts WebSocket connections: send Connection: Upgrade and Upgrade: websocket",
 		})
@@ -201,68 +201,5 @@ func headerHasToken(header http.Header, name, token string) bool {
 func Routes(handler *Handler) http.Handler {
 	router := http.NewServeMux()
 	router.Handle("GET /websocket", handler)
-	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if _, pattern := router.Handler(request); pattern != "" {
-			router.ServeHTTP(writer, request)
-			return
-		}
-		writeUnmatched(writer, request, router)
-	})
-}
-
-// writeUnmatched lets the router decide between 404 and 405, and which methods to put in
-// Allow, then answers in JSON.
-func writeUnmatched(writer http.ResponseWriter, request *http.Request, router *http.ServeMux) {
-	outcome := &statusRecorder{header: http.Header{}}
-	router.ServeHTTP(outcome, request)
-	switch outcome.status {
-	case http.StatusNotFound:
-		writeError(writer, http.StatusNotFound, errorResponse{
-			Error: "not_found", Reason: "unknown_route", Message: "no route " + request.Method + " " + request.URL.Path, Expected: []string{"/websocket"},
-		})
-	case http.StatusMethodNotAllowed:
-		allow := outcome.header.Get("Allow")
-		writer.Header().Set("Allow", allow)
-		writeError(writer, http.StatusMethodNotAllowed, errorResponse{
-			Error: "method_not_allowed", Message: request.Method + " is not accepted on " + request.URL.Path, Expected: strings.Split(allow, ", "),
-		})
-	default:
-		// Redirects to the clean form of a path: nothing to translate.
-		router.ServeHTTP(writer, request)
-	}
-}
-
-// statusRecorder keeps the status and headers a handler writes, and drops its body.
-type statusRecorder struct {
-	header http.Header
-	status int
-}
-
-func (recorder *statusRecorder) Header() http.Header { return recorder.header }
-
-func (recorder *statusRecorder) WriteHeader(status int) { recorder.status = status }
-
-func (recorder *statusRecorder) Write(body []byte) (int, error) {
-	if recorder.status == 0 {
-		recorder.status = http.StatusOK
-	}
-	return len(body), nil
-}
-
-// errorResponse is the error format of decision 0016 for the handshake.
-type errorResponse struct {
-	Error     string   `json:"error"`
-	Reason    string   `json:"reason,omitempty"`
-	Message   string   `json:"message"`
-	Parameter string   `json:"parameter,omitempty"`
-	Expected  []string `json:"expected,omitempty"`
-}
-
-func writeError(writer http.ResponseWriter, status int, response errorResponse) {
-	writer.Header().Set("Content-Type", "application/json")
-	writer.Header().Set("X-Content-Type-Options", "nosniff")
-	writer.WriteHeader(status)
-	if err := json.NewEncoder(writer).Encode(response); err != nil {
-		slog.Warn("response not written", "error", err)
-	}
+	return httperror.WithJSONErrors(router, httperror.ExpectedRoutes("/websocket"))
 }
