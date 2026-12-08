@@ -1,46 +1,46 @@
 # baseveo-realtime
 
-Changements de lignes Postgres poussés par WebSocket aux clients autorisés à voir ces lignes. Lit la réplication logique (`pgoutput`) et vérifie chaque changement avec le rôle de chaque abonné : les droits et la RLS décident, comme pour l'API REST. Relaie aussi les messages entre clients d'un même canal (broadcast) et l'état des clients connectés (présence), dans des canaux publics ou privés dont l'accès se décide par des politiques RLS (décision 0020).
+Postgres row changes pushed over WebSocket to the clients allowed to see those rows. Reads logical replication (`pgoutput`) and checks each change with each subscriber's role: privileges and RLS decide, as for the REST API. Also relays messages between clients of the same channel (broadcast) and the state of connected clients (presence), in public or private channels whose access is decided by RLS policies (decision 0020).
 
-Fait partie de Baseveo, une plateforme backend-as-a-service open source. Vue d'ensemble des services : `baseveo-docs/architecture.md`.
+Part of Baseveo, an open source backend-as-a-service platform. Overview of the services: `baseveo-docs/architecture.md`.
 
-## Rendre une table temps réel
+## Making a table realtime
 
-Seules les tables de la publication `baseveo_realtime` (créée vide au démarrage) sont diffusées, et il leur faut une clé primaire :
+Only tables in the `baseveo_realtime` publication (created empty at startup) are broadcast, and they need a primary key:
 
 ```sql
 ALTER PUBLICATION baseveo_realtime ADD TABLE public.notes;
--- Facultatif : pour filtrer les suppressions sur une autre colonne que la clé (seulement pour
--- un abonné que la RLS ne limite pas, voir plus bas)
+-- Optional: to filter deletes on a column other than the key (only for
+-- a subscriber that RLS does not restrict, see below)
 ALTER TABLE public.notes REPLICA IDENTITY FULL;
 ```
 
-Un abonné reçoit un changement si son rôle a `SELECT` sur la table et, pour un INSERT ou un UPDATE, si la RLS lui laisse lire la ligne. Les politiques voient l'abonné comme l'API REST : `baseveo.user_id()`, `baseveo.role()`, et `baseveo.user_metadata()`, `baseveo.app_metadata()`, `baseveo.jwt()`, `baseveo.aal()` et `baseveo.is_anonymous()` lus dans son jeton (décisions 0018 et 0023), jusqu'à ce qu'il en envoie un nouveau. Une ligne supprimée ne peut plus être relue : une suppression est envoyée, clé seule, aux rôles qui ont `SELECT` sur la table.
+A subscriber receives a change if their role has `SELECT` on the table and, for an INSERT or an UPDATE, if RLS lets them read the row. Policies see the subscriber as the REST API does: `baseveo.user_id()`, `baseveo.role()`, and `baseveo.user_metadata()`, `baseveo.app_metadata()`, `baseveo.jwt()`, `baseveo.aal()` and `baseveo.is_anonymous()` read from their token (decisions 0018 and 0023), until they send a new one. A deleted row can no longer be reread: a delete is sent, key only, to roles that have `SELECT` on the table.
 
-Un filtre sur une suppression compare l'ancienne valeur portée par le flux, que la RLS ne protège pas. Sur une table où la RLS est active, un rôle qui ne la contourne pas (tout sauf `service_role`) ne reçoit donc une suppression filtrée que si le filtre porte sur la clé primaire : sinon, chaque envoi lui dirait si une ligne qu'il ne peut pas lire avait cette valeur. Un abonnement `DELETE` filtré hors de la clé est refusé dans ce cas (`invalid_filter`) ; un abonnement `*` filtré hors de la clé reçoit ses INSERT et UPDATE, mais pas les suppressions.
+A filter on a delete compares the old value carried by the stream, which RLS does not protect. On a table where RLS is enabled, a role that does not bypass it (everything except `service_role`) therefore only receives a filtered delete if the filter is on the primary key: otherwise each message would tell it whether a row it cannot read had that value. A `DELETE` subscription filtered outside the key is refused in that case (`invalid_filter`); a `*` subscription filtered outside the key receives its INSERTs and UPDATEs, but not the deletes.
 
-## Canaux privés
+## Private channels
 
-Un canal rejoint avec `"private": true` n'est ouvert qu'aux clients que les politiques RLS de `realtime.messages` laissent passer. La politique `SELECT` donne le droit de recevoir, la politique `INSERT` (`WITH CHECK`) celui d'envoyer, pour chaque `extension` : `broadcast` ou `presence`. Sans politique, un canal privé est fermé à `anon` et `authenticated` ; `service_role` entre partout.
+A channel joined with `"private": true` is only open to clients that the RLS policies of `realtime.messages` let through. The `SELECT` policy grants the right to receive, the `INSERT` policy (`WITH CHECK`) the right to send, for each `extension`: `broadcast` or `presence`. Without a policy, a private channel is closed to `anon` and `authenticated`; `service_role` enters everywhere.
 
 ```sql
--- Chaque utilisateur reçoit et envoie dans son propre salon, et y partage sa présence.
+-- Each user receives and sends in their own room, and shares their presence there.
 CREATE POLICY "own room: receive" ON realtime.messages FOR SELECT TO authenticated
     USING (topic = 'room:' || baseveo.user_id());
 CREATE POLICY "own room: send" ON realtime.messages FOR INSERT TO authenticated
     WITH CHECK (topic = 'room:' || baseveo.user_id());
 ```
 
-Les droits sont lus à l'entrée dans le canal et relus à chaque changement d'identité (`auth`, jeton expiré) : un canal qui n'est plus lisible est fermé (`channel_access_revoked`). Un droit retiré en base sans changement d'identité s'applique au prochain `join`. La table reste vide : le service y insère des lignes d'essai dans une transaction qu'il annule.
+Permissions are read when joining the channel and read again on each identity change (`auth`, expired token): a channel that is no longer readable is closed (`channel_access_revoked`). A right removed in the database without an identity change applies on the next `join`. The table stays empty: the service inserts test rows into it in a transaction that it rolls back.
 
-## Protocole
+## Protocol
 
-Connexion par le gateway : `ws://<projet>/realtime/v1/websocket?apikey=<clé>` (les navigateurs ne peuvent pas mettre d'en-tête sur la poignée de main). Messages JSON texte, 64 Kio au plus.
+Connection through the gateway: `ws://<project>/realtime/v1/websocket?apikey=<key>` (browsers cannot set a header on the handshake). Text JSON messages, 64 KiB at most.
 
-Client vers serveur :
+Client to server:
 
 ```json
-{"type": "auth", "access_token": "<JWT utilisateur, ou \"\" pour se déconnecter>"}
+{"type": "auth", "access_token": "<user JWT, or \"\" to sign out>"}
 {"type": "subscribe", "id": "1", "table": "notes", "event": "*", "filter": "owner=eq.42"}
 {"type": "unsubscribe", "id": "1"}
 {"type": "join", "id": "2", "topic": "room:42", "private": false, "self": false, "presence_key": "alice"}
@@ -51,13 +51,13 @@ Client vers serveur :
 {"type": "ping", "ref": "7"}
 ```
 
-Abonnement : `event` vaut `*` (défaut), `INSERT`, `UPDATE` ou `DELETE`. `filter` n'accepte que `colonne=eq.valeur`, comparé selon le type de la colonne.
+Subscription: `event` is `*` (default), `INSERT`, `UPDATE` or `DELETE`. `filter` only accepts `column=eq.value`, compared according to the column's type.
 
-Canal : `topic` de 1 à 255 octets ; un canal public et un canal privé du même `topic` sont distincts. `self` renvoie à l'expéditeur ses propres broadcasts. `presence_key` (facultatif, tiré au hasard sinon) regroupe les présences d'un même client sur plusieurs connexions. `payload` est un objet JSON, `{}` par défaut ; une présence fait 4 Kio au plus. Un `broadcast`, `track` ou `untrack` qui porte un `ref` reçoit `ack {id, ref}` ; une erreur sur un message de canal reprend aussi son `ref`.
+Channel: `topic` from 1 to 255 bytes; a public channel and a private channel with the same `topic` are distinct. `self` sends the sender's own broadcasts back to them. `presence_key` (optional, random otherwise) groups the presences of the same client across several connections. `payload` is a JSON object, `{}` by default; a presence is 4 KiB at most. A `broadcast`, `track` or `untrack` that carries a `ref` receives `ack {id, ref}`; an error on a channel message also carries its `ref`.
 
-Abonnements et canaux partagent les `id` (1 à 64 caractères) et la limite de 100 par connexion. Un client envoie 100 messages par seconde au plus ; au-delà, le message est perdu et le serveur répond `rate_limited`.
+Subscriptions and channels share `id`s (1 to 64 characters) and the limit of 100 per connection. A client sends at most 100 messages per second; beyond that, the message is dropped and the server answers `rate_limited`.
 
-Serveur vers client : `subscribed`, `unsubscribed`, `joined {id, presence_key}`, `left`, `ack {id, ref}`, `authenticated {role, expires_at}`, `pong {ref}`, `error {id?, code, reason?, message, parameter?, position?, expected?}` (voir « Erreurs »), et
+Server to client: `subscribed`, `unsubscribed`, `joined {id, presence_key}`, `left`, `ack {id, ref}`, `authenticated {role, expires_at}`, `pong {ref}`, `error {id?, code, reason?, message, parameter?, position?, expected?}` (see "Errors"), and
 
 ```json
 {"type": "broadcast", "id": "2", "event": "typing", "payload": {"user": "alice"}}
@@ -65,66 +65,66 @@ Serveur vers client : `subscribed`, `unsubscribed`, `joined {id, presence_key}`,
 {"type": "presence_diff", "id": "2", "joins": {"bob": [{"presence_ref": "…", "payload": {}}]}, "leaves": {}}
 ```
 
-`presence_state` arrive après `joined` et après tout gain du droit de voir la présence ; `presence_diff` donne ensuite chaque arrivée et départ. Un `track` qui remplace une présence l'annonce dans `leaves` et la nouvelle dans `joins`. Pour les changements de lignes :
+`presence_state` arrives after `joined` and after any gain of the right to see presence; `presence_diff` then gives each arrival and departure. A `track` that replaces a presence announces it in `leaves` and the new one in `joins`. For row changes:
 
 ```json
 {"type": "change", "id": "1", "table": "notes", "event": "UPDATE",
  "record": {"id": 1, "title": "..."}, "old_record": null, "commit_timestamp": "2026-12-04T10:00:00.123Z"}
 ```
 
-- `record` est la ligne telle que l'abonné la lit au moment de l'envoi, `null` pour une suppression. Si une transaction suivante l'a déjà supprimée, le changement n'est pas envoyé.
-- `old_record` ne contient que l'ancienne clé primaire, quand le changement l'a supprimée ou modifiée.
-- Un client trop lent (256 messages en attente) est déconnecté avec le code 1013.
+- `record` is the row as the subscriber reads it at send time, `null` for a delete. If a later transaction has already deleted it, the change is not sent.
+- `old_record` only contains the old primary key, when the change deleted or modified it.
+- A client that is too slow (256 messages pending) is disconnected with code 1013.
 
-### Erreurs
+### Errors
 
-Format de la décision 0016, avec une différence : dans un message `error` du WebSocket, le cas large est dans `code` (le protocole l'avait avant la décision), pas dans `error`. Champs facultatifs, présents seulement s'ils ont une valeur : `reason` (cas précis), `parameter` (champ du message en cause), `position` (caractère du message où la lecture JSON a échoué, à partir de 1) et `expected` (valeurs acceptées). Un champ inconnu dans un message est refusé.
+Format of decision 0016, with one difference: in a WebSocket `error` message, the broad case is in `code` (the protocol had it before the decision), not in `error`. Optional fields, present only when they have a value: `reason` (precise case), `parameter` (message field involved), `position` (character of the message where JSON parsing failed, starting at 1) and `expected` (accepted values). An unknown field in a message is refused.
 
 | `code` | `reason` |
 | --- | --- |
 | `invalid_message` | `invalid_json`, `unknown_type`, `unknown_field`, `invalid_field_type`, `invalid_id`, `invalid_event`, `missing_table`, `invalid_topic`, `invalid_presence_key`, `invalid_payload`, `payload_too_large` |
 | `not_found` | `unknown_table`, `unknown_subscription`, `unknown_channel` |
-| `table_not_published`, `no_primary_key` | seulement pour un rôle qui a `SELECT` : les autres reçoivent `permission_denied` |
-| `invalid_filter` | `invalid_filter_syntax`, `unsupported_operator`, `unknown_column` (colonnes de la table dans `expected`, seulement pour un rôle qui a `SELECT`), `delete_filter_outside_key` (clé primaire dans `expected`) |
-| `permission_denied` | `insufficient_privilege`, `public_channels_disabled`, `channel_access_denied`, `channel_access_revoked` (le canal est fermé), `broadcast_not_allowed`, `presence_not_allowed` |
+| `table_not_published`, `no_primary_key` | only for a role that has `SELECT`: the others receive `permission_denied` |
+| `invalid_filter` | `invalid_filter_syntax`, `unsupported_operator`, `unknown_column` (the table's columns in `expected`, only for a role that has `SELECT`), `delete_filter_outside_key` (primary key in `expected`) |
+| `permission_denied` | `insufficient_privilege`, `public_channels_disabled`, `channel_access_denied`, `channel_access_revoked` (the channel is closed), `broadcast_not_allowed`, `presence_not_allowed` |
 | `duplicate_id`, `too_many_subscriptions`, `rate_limited` | |
-| `internal_error` | sur un canal privé : politiques illisibles ; le canal n'est pas ouvert, ou fermé s'il l'était |
-| `invalid_token` | `invalid_token`, `token_expired` (rafraîchir la session et renvoyer un `auth`) ; dans les deux cas la connexion repasse au rôle de la clé API |
-| `token_expired` | jeton expiré pendant la connexion : la connexion repasse au rôle de la clé API ; renvoyer un `auth` |
-| `changes_missed` | flux interrompu : relire les données |
+| `internal_error` | on a private channel: unreadable policies; the channel is not opened, or closed if it was |
+| `invalid_token` | `invalid_token`, `token_expired` (refresh the session and send another `auth`); in both cases the connection falls back to the API key's role |
+| `token_expired` | token expired during the connection: the connection falls back to the API key's role; send another `auth` |
+| `changes_missed` | stream interrupted: reread the data |
 
-La poignée de main répond en JSON au format HTTP de la décision 0016 : `unauthorized` / `missing_identity` (401), `invalid_token` / `token_expired` (401), `upgrade_required` / `not_a_websocket` ou `unsupported_websocket_version` (426, seule la version 13 est acceptée), `invalid_handshake` / `missing_websocket_key` (400), `not_found` / `unknown_route` (404) et `method_not_allowed` (405, avec `Allow`).
+The handshake answers in JSON, in the HTTP format of decision 0016: `unauthorized` / `missing_identity` (401), `invalid_token` / `token_expired` (401), `upgrade_required` / `not_a_websocket` or `unsupported_websocket_version` (426, only version 13 is accepted), `invalid_handshake` / `missing_websocket_key` (400), `not_found` / `unknown_route` (404) and `method_not_allowed` (405, with `Allow`).
 
 ## Configuration
 
-| Variable | Défaut | Rôle |
+| Variable | Default | Role |
 | --- | --- | --- |
-| `PORT` | `8003` | Port d'écoute |
-| `DATABASE_URL` | requis | Base Postgres, avec `wal_level=logical` ; l'utilisateur doit avoir l'attribut `REPLICATION` |
-| `GATEWAY_SECRET` | requis | Secret propre au service, que le gateway envoie dans `X-Baseveo-Gateway-Secret` ; 32 octets au moins. Sans lui, toute route sauf `/healthz` répond 401 |
-| `JWT_PUBLIC_KEYS` | requis | Clés publiques des access tokens envoyés dans `auth` (signature hybride ML-DSA-65 + Ed25519, décision 0015), séparées par des virgules ; `auth generate-signing-key` les affiche |
-| `JWT_ISSUER` | `baseveo-auth` | Émetteur attendu des jetons |
-| `DB_SCHEMA` | `public` | Schéma diffusé ; les schémas internes sont refusés |
-| `STATEMENT_TIMEOUT` | `10s` | Délai d'une vérification de visibilité |
-| `MAX_SUBSCRIPTIONS` | `100` | Abonnements et canaux par connexion |
-| `PUBLIC_CHANNELS` | `true` | `false` n'accepte que les canaux privés |
-| `MAX_MESSAGES_PER_SECOND` | `100` | Messages qu'un client envoie par seconde |
+| `PORT` | `8003` | Listening port |
+| `DATABASE_URL` | required | Postgres database, with `wal_level=logical`; the user must have the `REPLICATION` attribute |
+| `GATEWAY_SECRET` | required | The service's own secret, which the gateway sends in `X-Baseveo-Gateway-Secret`; at least 32 bytes. Without it, every route except `/healthz` answers 401 |
+| `JWT_PUBLIC_KEYS` | required | Public keys of the access tokens sent in `auth` (hybrid ML-DSA-65 + Ed25519 signature, decision 0015), comma-separated; `auth generate-signing-key` prints them |
+| `JWT_ISSUER` | `baseveo-auth` | Expected token issuer |
+| `DB_SCHEMA` | `public` | Broadcast schema; internal schemas are refused |
+| `STATEMENT_TIMEOUT` | `10s` | Timeout of a visibility check |
+| `MAX_SUBSCRIPTIONS` | `100` | Subscriptions and channels per connection |
+| `PUBLIC_CHANNELS` | `true` | `false` only accepts private channels |
+| `MAX_MESSAGES_PER_SECOND` | `100` | Messages a client sends per second |
 
-## Lancer
+## Running
 
 ```bash
 make build && DATABASE_URL=... JWT_PUBLIC_KEYS=... GATEWAY_SECRET=... ./bin/realtime
 ```
 
-Sonde de vie : `GET /healthz`.
+Liveness probe: `GET /healthz`.
 
-## Vérifier
+## Checking
 
 ```bash
 make check
 ```
 
-Tests d'intégration, sur un Postgres jetable en logique et en superutilisateur :
+Integration tests, on a throwaway Postgres in logical mode and as a superuser:
 
 ```bash
 docker run -d --rm --name baseveo-realtime-test-db -e POSTGRES_PASSWORD=test -p 127.0.0.1:55471:5432 postgres:18 -c wal_level=logical
@@ -132,6 +132,6 @@ BASEVEO_REALTIME_TEST_DATABASE_URL='postgres://postgres:test@127.0.0.1:55471/pos
 docker stop baseveo-realtime-test-db
 ```
 
-## Licence
+## License
 
-Apache-2.0, voir `LICENSE`. Contributions signées avec `git commit -s` (DCO), voir `baseveo-docs/CONTRIBUTING.md`.
+Apache-2.0, see `LICENSE`. Contributions are signed off with `git commit -s` (DCO), see `baseveo-docs/CONTRIBUTING.md`.
