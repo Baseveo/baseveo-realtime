@@ -1,0 +1,25 @@
+# Security checks (govulncheck, gitleaks and zizmor), shared by every Baseveo repository. The workflow lives in
+# Baseveo/.github and is pinned to one of its commits: a change there reaches this repository only
+# when the pin is moved. Runs on every push to main, every pull request and every Monday, since
+# vulnerabilities are published without any change here. Nothing is published.
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 6 * * 1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security:
+    uses: Baseveo/.github/.github/workflows/reusable-security.yml@ab57b9c75a1c701c6b49ecc6d34d64da959940ae # main, 2026-12-08
+    with:
+      go: true
