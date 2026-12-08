@@ -1,0 +1,46 @@
+# Fails a pull request when one of its commits is not signed off by its author
+# (Developer Certificate of Origin, see CONTRIBUTING.md in Baseveo/.github).
+# The same file is copied in every Baseveo repository.
+name: dco
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dco:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, so that every commit of the pull request can be read.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check that every commit is signed off by its author
+        # SHAs go through the environment, never into the script itself.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # A sign-off by someone else (a tool, a bot, a co-author) does not count: only the
+          # author can certify the DCO for their own commit. Merge commits carry no new work.
+          unsigned=0
+          for commit in $(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA"); do
+            expected="Signed-off-by: $(git log -1 --format='%an <%ae>' "$commit")"
+            if ! git log -1 --format='%(trailers:key=Signed-off-by,unfold)' "$commit" | grep -qxF "$expected"; then
+              echo "::error::Commit $(git log -1 --format='%h' "$commit") is not signed off: its message needs the line '$expected'."
+              unsigned=1
+            fi
+          done
+          if [ "$unsigned" -ne 0 ]; then
+            echo "To sign off every commit of the branch: git rebase --signoff origin/main && git push --force-with-lease"
+            exit 1
+          fi
+          echo "Every commit is signed off."

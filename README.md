@@ -1,8 +1,8 @@
 # baseveo-realtime
 
-Postgres row changes pushed over WebSocket to the clients allowed to see those rows. Reads logical replication (`pgoutput`) and checks each change with each subscriber's role: privileges and RLS decide, as for the REST API. Also relays messages between clients of the same channel (broadcast) and the state of connected clients (presence), in public or private channels whose access is decided by RLS policies (decision 0020).
+Postgres row changes pushed over WebSocket to the clients allowed to see those rows. Reads logical replication (`pgoutput`) and checks each change with each subscriber's role: privileges and RLS decide, as for the REST API. Also relays messages between clients of the same channel (broadcast) and the state of connected clients (presence), in public or private channels whose access is decided by RLS policies.
 
-Part of Baseveo, an open source backend-as-a-service platform. Overview of the services: `baseveo-docs/architecture.md`.
+Part of [Baseveo](https://github.com/Baseveo), an open source backend-as-a-service platform.
 
 ## Making a table realtime
 
@@ -15,7 +15,7 @@ ALTER PUBLICATION baseveo_realtime ADD TABLE public.notes;
 ALTER TABLE public.notes REPLICA IDENTITY FULL;
 ```
 
-A subscriber receives a change if their role has `SELECT` on the table and, for an INSERT or an UPDATE, if RLS lets them read the row. Policies see the subscriber as the REST API does: `baseveo.user_id()`, `baseveo.role()`, and `baseveo.user_metadata()`, `baseveo.app_metadata()`, `baseveo.jwt()`, `baseveo.aal()` and `baseveo.is_anonymous()` read from their token (decisions 0018 and 0023), until they send a new one. A deleted row can no longer be reread: a delete is sent, key only, to roles that have `SELECT` on the table.
+A subscriber receives a change if their role has `SELECT` on the table and, for an INSERT or an UPDATE, if RLS lets them read the row. Policies see the subscriber as the REST API does: `baseveo.user_id()`, `baseveo.role()`, and `baseveo.user_metadata()`, `baseveo.app_metadata()`, `baseveo.jwt()`, `baseveo.aal()` and `baseveo.is_anonymous()` read from their token, until they send a new one. A deleted row can no longer be reread: a delete is sent, key only, to roles that have `SELECT` on the table.
 
 A filter on a delete compares the old value carried by the stream, which RLS does not protect. On a table where RLS is enabled, a role that does not bypass it (everything except `service_role`) therefore only receives a filtered delete if the filter is on the primary key: otherwise each message would tell it whether a row it cannot read had that value. A `DELETE` subscription filtered outside the key is refused in that case (`invalid_filter`); a `*` subscription filtered outside the key receives its INSERTs and UPDATEs, but not the deletes.
 
@@ -78,7 +78,7 @@ Server to client: `subscribed`, `unsubscribed`, `joined {id, presence_key}`, `le
 
 ### Errors
 
-Format of decision 0016, with one difference: in a WebSocket `error` message, the broad case is in `code` (the protocol had it before the decision), not in `error`. Optional fields, present only when they have a value: `reason` (precise case), `parameter` (message field involved), `position` (character of the message where JSON parsing failed, starting at 1) and `expected` (accepted values). An unknown field in a message is refused.
+Errors follow the format shared by the Baseveo services (`{"error", "message"}` plus optional fields), with one difference: in a WebSocket `error` message, the broad case is in `code` (the protocol had it first), not in `error`. Optional fields, present only when they have a value: `reason` (precise case), `parameter` (message field involved), `position` (character of the message where JSON parsing failed, starting at 1) and `expected` (accepted values). An unknown field in a message is refused.
 
 | `code` | `reason` |
 | --- | --- |
@@ -93,7 +93,7 @@ Format of decision 0016, with one difference: in a WebSocket `error` message, th
 | `token_expired` | token expired during the connection: the connection falls back to the API key's role; send another `auth` |
 | `changes_missed` | stream interrupted: reread the data |
 
-The handshake answers in JSON, in the HTTP format of decision 0016: `unauthorized` / `missing_identity` (401), `invalid_token` / `token_expired` (401), `upgrade_required` / `not_a_websocket` or `unsupported_websocket_version` (426, only version 13 is accepted), `invalid_handshake` / `missing_websocket_key` (400), `not_found` / `unknown_route` (404) and `method_not_allowed` (405, with `Allow`).
+The handshake answers in JSON, in the services' HTTP error format (`error` / `reason`): `unauthorized` / `missing_identity` (401), `invalid_token` / `token_expired` (401), `upgrade_required` / `not_a_websocket` or `unsupported_websocket_version` (426, only version 13 is accepted), `invalid_handshake` / `missing_websocket_key` (400), `not_found` / `unknown_route` (404) and `method_not_allowed` (405, with `Allow`).
 
 ## Configuration
 
@@ -102,7 +102,7 @@ The handshake answers in JSON, in the HTTP format of decision 0016: `unauthorize
 | `PORT` | `8003` | Listening port |
 | `DATABASE_URL` | required | Postgres database, with `wal_level=logical`; the user must have the `REPLICATION` attribute |
 | `GATEWAY_SECRET` | required | The service's own secret, which the gateway sends in `X-Baseveo-Gateway-Secret`; at least 32 bytes. Without it, every route except `/healthz` answers 401 |
-| `JWT_PUBLIC_KEYS` | required | Public keys of the access tokens sent in `auth` (hybrid ML-DSA-65 + Ed25519 signature, decision 0015), comma-separated; `auth generate-signing-key` prints them |
+| `JWT_PUBLIC_KEYS` | required | Public keys of the access tokens sent in `auth` (hybrid ML-DSA-65 + Ed25519 signature), comma-separated; `auth generate-signing-key` prints them |
 | `JWT_ISSUER` | `baseveo-auth` | Expected token issuer |
 | `DB_SCHEMA` | `public` | Broadcast schema; internal schemas are refused |
 | `STATEMENT_TIMEOUT` | `10s` | Timeout of a visibility check |
@@ -134,4 +134,4 @@ docker stop baseveo-realtime-test-db
 
 ## License
 
-Apache-2.0, see `LICENSE`. Contributions are signed off with `git commit -s` (DCO), see `baseveo-docs/CONTRIBUTING.md`.
+Apache-2.0, see `LICENSE`. Contributions are signed off with `git commit -s` (DCO), see [CONTRIBUTING.md](https://github.com/Baseveo/.github/blob/main/CONTRIBUTING.md).
