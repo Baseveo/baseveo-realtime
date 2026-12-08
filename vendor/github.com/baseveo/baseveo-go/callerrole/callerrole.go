@@ -26,7 +26,7 @@ const (
 // a user ID.
 var ErrUnknownRole = errors.New("unknown caller role")
 
-// ErrInvalidMetadata reports metadata that is not a JSON object.
+// ErrInvalidMetadata reports metadata or claims that are not a JSON object.
 var ErrInvalidMetadata = errors.New("caller metadata must be a JSON object")
 
 // Caller is who sends a request, as the gateway identified them.
@@ -37,11 +37,14 @@ type Caller struct {
 	// for a caller without one. The user writes UserMetadata; only service_role writes AppMetadata.
 	UserMetadata string
 	AppMetadata  string
+	// Claims are every claim of the caller's verified access token, as a JSON object, or empty
+	// for a caller without one. Policies read them through baseveo.jwt() (decision 0023).
+	Claims string
 }
 
 // Check reports whether caller can run requests.
 func (caller Caller) Check() error {
-	for _, metadata := range []string{caller.UserMetadata, caller.AppMetadata} {
+	for _, metadata := range []string{caller.UserMetadata, caller.AppMetadata, caller.Claims} {
 		if metadata != "" && !isJSONObject(metadata) {
 			return ErrInvalidMetadata
 		}
@@ -74,8 +77,8 @@ func Run(ctx context.Context, pool *pgxpool.Pool, caller Caller, statementTimeou
 		if _, err := transaction.Exec(ctx,
 			`SELECT set_config('request.role', $1, true), set_config('request.user_id', $2, true),
 				set_config('request.user_metadata', $3, true), set_config('request.app_metadata', $4, true),
-				set_config('statement_timeout', $5, true)`,
-			caller.Role, caller.UserID, caller.UserMetadata, caller.AppMetadata, fmt.Sprintf("%dms", statementTimeout.Milliseconds()),
+				set_config('request.claims', $5, true), set_config('statement_timeout', $6, true)`,
+			caller.Role, caller.UserID, caller.UserMetadata, caller.AppMetadata, caller.Claims, fmt.Sprintf("%dms", statementTimeout.Milliseconds()),
 		); err != nil {
 			return fmt.Errorf("set request settings: %w", err)
 		}

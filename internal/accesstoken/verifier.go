@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -43,11 +44,26 @@ type claims struct {
 	UserMetadata json.RawMessage `json:"user_metadata"`
 	AppMetadata  json.RawMessage `json:"app_metadata"`
 	jwt.RegisteredClaims
+	// all is the whole payload, which policies read through baseveo.jwt() (decision 0023).
+	all json.RawMessage
+}
+
+// UnmarshalJSON reads the known claims and keeps the whole payload.
+func (verified *claims) UnmarshalJSON(payload []byte) error {
+	// plain has the fields of claims but not this method, so decoding it does not recurse.
+	type plain claims
+	var decoded plain
+	if err := json.Unmarshal(payload, &decoded); err != nil {
+		return err
+	}
+	*verified = claims(decoded)
+	verified.all = slices.Clone(payload)
+	return nil
 }
 
 // Verify checks the token's algorithm, key, signatures, issuer, audience, expiry and subject,
-// and returns the user ID, the expiry and the metadata, which tokens issued before decision
-// 0018 do not have.
+// and returns the user ID, the expiry, the metadata, which tokens issued before decision 0018 do
+// not have, and every claim.
 func (verifier *Verifier) Verify(value string) (changes.SignedIn, error) {
 	var verified claims
 	if err := verifier.verifier.Verify(value, &verified); err != nil {
@@ -64,8 +80,12 @@ func (verifier *Verifier) Verify(value string) (changes.SignedIn, error) {
 	if err != nil {
 		return changes.SignedIn{}, fmt.Errorf("%w: app_metadata: %w", ErrInvalidToken, err)
 	}
+	all, err := compactObject(verified.all)
+	if err != nil {
+		return changes.SignedIn{}, fmt.Errorf("%w: claims: %w", ErrInvalidToken, err)
+	}
 	return changes.SignedIn{
-		UserID: verified.Subject, ExpiresAt: verified.ExpiresAt.Time, UserMetadata: userMetadata, AppMetadata: appMetadata,
+		UserID: verified.Subject, ExpiresAt: verified.ExpiresAt.Time, UserMetadata: userMetadata, AppMetadata: appMetadata, Claims: all,
 	}, nil
 }
 

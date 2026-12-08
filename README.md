@@ -15,7 +15,7 @@ ALTER PUBLICATION baseveo_realtime ADD TABLE public.notes;
 ALTER TABLE public.notes REPLICA IDENTITY FULL;
 ```
 
-Un abonné reçoit un changement si son rôle a `SELECT` sur la table et, pour un INSERT ou un UPDATE, si la RLS lui laisse lire la ligne. Les politiques voient l'abonné comme l'API REST : `baseveo.user_id()`, `baseveo.role()`, et `baseveo.user_metadata()` et `baseveo.app_metadata()` lus dans son jeton (décision 0018), jusqu'à ce qu'il en envoie un nouveau. Une ligne supprimée ne peut plus être relue : une suppression est envoyée, clé seule, aux rôles qui ont `SELECT` sur la table.
+Un abonné reçoit un changement si son rôle a `SELECT` sur la table et, pour un INSERT ou un UPDATE, si la RLS lui laisse lire la ligne. Les politiques voient l'abonné comme l'API REST : `baseveo.user_id()`, `baseveo.role()`, et `baseveo.user_metadata()`, `baseveo.app_metadata()`, `baseveo.jwt()`, `baseveo.aal()` et `baseveo.is_anonymous()` lus dans son jeton (décisions 0018 et 0023), jusqu'à ce qu'il en envoie un nouveau. Une ligne supprimée ne peut plus être relue : une suppression est envoyée, clé seule, aux rôles qui ont `SELECT` sur la table.
 
 Un filtre sur une suppression compare l'ancienne valeur portée par le flux, que la RLS ne protège pas. Sur une table où la RLS est active, un rôle qui ne la contourne pas (tout sauf `service_role`) ne reçoit donc une suppression filtrée que si le filtre porte sur la clé primaire : sinon, chaque envoi lui dirait si une ligne qu'il ne peut pas lire avait cette valeur. Un abonnement `DELETE` filtré hors de la clé est refusé dans ce cas (`invalid_filter`) ; un abonnement `*` filtré hors de la clé reçoit ses INSERT et UPDATE, mais pas les suppressions.
 

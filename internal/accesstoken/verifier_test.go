@@ -3,6 +3,7 @@ package accesstoken_test
 import (
 	"errors"
 	"math/rand/v2"
+	"strconv"
 	"testing"
 	"time"
 
@@ -76,6 +77,21 @@ func TestVerifyReturnsTheMetadataOfTheToken(t *testing.T) {
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"name":"Alice"}`, user.UserMetadata)
 	assert.JSONEq(t, `{"plan":"pro"}`, user.AppMetadata)
+}
+
+func TestVerifyReturnsEveryClaimOfTheToken(t *testing.T) {
+	key := signingKey(t, 1)
+	claims := validClaims()
+	claims["aal"] = "aal2"
+	claims["is_anonymous"] = false
+
+	user, err := newVerifier(t, key).Verify(sign(t, claims, key))
+
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+		"sub": "user-1", "role": "authenticated", "iss": "baseveo-auth", "aud": "`+accesstoken.Audience+`",
+		"exp": `+strconv.FormatInt(now.Add(time.Hour).Unix(), 10)+`, "aal": "aal2", "is_anonymous": false
+	}`, user.Claims)
 }
 
 func TestVerifyAcceptsATokenSignedWithAnyListedKey(t *testing.T) {

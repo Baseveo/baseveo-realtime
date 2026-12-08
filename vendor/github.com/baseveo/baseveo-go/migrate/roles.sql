@@ -39,5 +39,22 @@ CREATE OR REPLACE FUNCTION baseveo.app_metadata() RETURNS jsonb
     LANGUAGE sql STABLE
     AS $$ SELECT coalesce(nullif(current_setting('request.app_metadata', true), '')::jsonb, '{}'::jsonb) $$;
 
-GRANT EXECUTE ON FUNCTION baseveo.user_id(), baseveo.role(), baseveo.user_metadata(), baseveo.app_metadata()
+-- Every claim of the caller's access token, '{}' without one (decision 0023).
+CREATE OR REPLACE FUNCTION baseveo.jwt() RETURNS jsonb
+    LANGUAGE sql STABLE
+    AS $$ SELECT coalesce(nullif(current_setting('request.claims', true), '')::jsonb, '{}'::jsonb) $$;
+
+-- Authenticator assurance level of the caller's session: aal1, or aal2 after a second factor.
+-- Null without a token, and aal1 for tokens issued before the claim existed.
+CREATE OR REPLACE FUNCTION baseveo.aal() RETURNS text
+    LANGUAGE sql STABLE
+    AS $$ SELECT CASE WHEN baseveo.jwt() = '{}'::jsonb THEN NULL ELSE coalesce(baseveo.jwt()->>'aal', 'aal1') END $$;
+
+-- True for a user who signed in anonymously and has not given an address yet.
+CREATE OR REPLACE FUNCTION baseveo.is_anonymous() RETURNS boolean
+    LANGUAGE sql STABLE
+    AS $$ SELECT coalesce((baseveo.jwt()->>'is_anonymous')::boolean, false) $$;
+
+GRANT EXECUTE ON FUNCTION baseveo.user_id(), baseveo.role(), baseveo.user_metadata(), baseveo.app_metadata(),
+    baseveo.jwt(), baseveo.aal(), baseveo.is_anonymous()
     TO anon, authenticated, service_role;

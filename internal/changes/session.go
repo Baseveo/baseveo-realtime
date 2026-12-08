@@ -37,6 +37,8 @@ type SignedIn struct {
 	// a token issued before decision 0018.
 	UserMetadata string
 	AppMetadata  string
+	// Claims are every claim of the token in compact JSON (decision 0023).
+	Claims string
 }
 
 // SessionOptions configure a Session.
@@ -419,7 +421,7 @@ func (session *Session) Caller() callerrole.Caller {
 	}
 	return callerrole.Caller{
 		Role: callerrole.Authenticated, UserID: session.user.UserID,
-		UserMetadata: session.user.UserMetadata, AppMetadata: session.user.AppMetadata,
+		UserMetadata: session.user.UserMetadata, AppMetadata: session.user.AppMetadata, Claims: session.user.Claims,
 	}
 }
 
