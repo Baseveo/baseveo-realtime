@@ -1,0 +1,44 @@
+# Weekly dependency updates, one grouped pull request per ecosystem for minor and patch
+# versions, one pull request per major version. A new version is only proposed once it is
+# 7 days old, so that a compromised release is likely caught before it reaches us.
+version: 2
+updates:
+  # Go modules; with vendor/, Dependabot runs go mod vendor in the same pull request
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      gomod-minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "chore(deps)"
+  # base images of the Dockerfile
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      docker-minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "chore(deps)"
+  # actions and reusable workflows, pinned by SHA (decision 0027)
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions-minor-and-patch:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "chore(deps)"

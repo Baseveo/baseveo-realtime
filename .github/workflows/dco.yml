@@ -28,11 +28,18 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
         run: |
           # A sign-off by someone else (a tool, a bot, a co-author) does not count: only the
           # author can certify the DCO for their own commit. Merge commits carry no new work.
           unsigned=0
           for commit in $(git rev-list --no-merges "$BASE_SHA..$HEAD_SHA"); do
+            # Dependabot's commits only change dependency versions, and a bot cannot certify the
+            # DCO: they are the one exception, in pull requests that Dependabot itself opened.
+            # The pull request's author is set by GitHub; a commit's author email is not.
+            if [ "$PR_AUTHOR" = "dependabot[bot]" ] && [ "$(git log -1 --format='%ae' "$commit")" = "49699333+dependabot[bot]@users.noreply.github.com" ]; then
+              continue
+            fi
             expected="Signed-off-by: $(git log -1 --format='%an <%ae>' "$commit")"
             if ! git log -1 --format='%(trailers:key=Signed-off-by,unfold)' "$commit" | grep -qxF "$expected"; then
               echo "::error::Commit $(git log -1 --format='%h' "$commit") is not signed off: its message needs the line '$expected'."

@@ -1,0 +1,3 @@
+# Every change needs the review of a member of the core team: with two members, the other one.
+# Enforced once a ruleset requires code owner review (docs#11).
+* @Baseveo/core
