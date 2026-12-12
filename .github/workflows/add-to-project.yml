@@ -1,0 +1,28 @@
+# Keep this workflow identical in all Baseveo repositories.
+name: Add issues to Baseveo
+
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  add-to-project:
+    if: github.repository_owner == 'Baseveo'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Create a token for this repository
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PROJECT_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PROJECT_APP_PRIVATE_KEY }}
+          permission-issues: read
+          permission-organization-projects: write
+      - name: Add the issue to the project
+        uses: actions/add-to-project@f2c1f1fa649a891be84948ea89b5dfba1526ef05 # v2.0.1
+        with:
+          project-url: https://github.com/orgs/Baseveo/projects/1
+          github-token: ${{ steps.app.outputs.token }}
