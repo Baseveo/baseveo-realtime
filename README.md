@@ -33,6 +33,13 @@ CREATE POLICY "own room: send" ON realtime.messages FOR INSERT TO authenticated
 
 Permissions are read when joining the channel and read again on each identity change (`auth`, expired token): a channel that is no longer readable is closed (`channel_access_revoked`). A right removed in the database without an identity change applies on the next `join`. The table stays empty: the service inserts test rows into it in a transaction that it rolls back.
 
+## SQL interface
+
+From 1.0.0, what this section lists keeps working within a major version: policies may rely on it. Anything else in the `realtime` schema is internal and may change, including the other columns of `realtime.messages`. The roles and the `baseveo.*` functions are listed in the README of `baseveo-rest`.
+
+- The `topic` and `extension` columns of `realtime.messages`, which the policies of private channels read.
+- The `baseveo_realtime` publication, to which a project adds the tables it follows.
+
 ## Protocol
 
 Connection through the gateway: `ws://<project>/realtime/v1/websocket?apikey=<key>` (browsers cannot set a header on the handshake). Text JSON messages, 64 KiB at most.
