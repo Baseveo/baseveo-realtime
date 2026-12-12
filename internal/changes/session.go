@@ -34,10 +34,10 @@ type SignedIn struct {
 	UserID    string
 	ExpiresAt time.Time
 	// UserMetadata and AppMetadata are the token's metadata objects in compact JSON, empty for
-	// a token issued before decision 0018.
+	// a token issued before metadata existed.
 	UserMetadata string
 	AppMetadata  string
-	// Claims are every claim of the token in compact JSON (decision 0023).
+	// Claims are every claim of the token in compact JSON.
 	Claims string
 }
 
@@ -126,8 +126,8 @@ type clientMessage struct {
 	Payload     json.RawMessage `json:"payload"`
 }
 
-// replyMessage is every message the server sends. An error carries the fields of decision
-// 0016, except that its broad kind is in code rather than error: the protocol had code first.
+// replyMessage is every message the server sends. An error carries the fields of the shared
+// error format, except that its broad kind is in code rather than error: the protocol had code first.
 type replyMessage struct {
 	Type      string   `json:"type"`
 	ID        string   `json:"id,omitempty"`

@@ -15,7 +15,7 @@ Baseveo Go service: Postgres row changes pushed over WebSocket to authorized sub
 
 ## Structure
 
-- `internal/changes`: domain. `Session` (one connection: identity, subscriptions, send queue, detailed errors from decision 0016), `Hub` (distributes a change to the sessions that can see it), `Catalog` and `TokenVerifier` interfaces
+- `internal/changes`: domain. `Session` (one connection: identity, subscriptions, send queue, detailed errors in the shared format), `Hub` (distributes a change to the sessions that can see it), `Catalog` and `TokenVerifier` interfaces
 - `internal/postgres`: `Stream` (logical replication, temporary slot, reconnection), `decoder` (pgoutput messages into `changes.Change`, held until commit), `Catalog` (catalog, privileges, rereading the row with the subscriber's role through `callerrole`), publication migration
 - `internal/socket`: WebSocket handshake, identity passed by the gateway, read and write loops
 - `internal/accesstoken`: verifying access tokens with the public keys (baseveo-go's `accesstoken` package), same rules as the gateway, plus expiry

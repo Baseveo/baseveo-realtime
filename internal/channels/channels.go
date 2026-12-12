@@ -1,6 +1,6 @@
 // Package channels relays messages between the clients of a channel: broadcasts, which are
 // forgotten once delivered, and presence, the state each client declares while it stays.
-// Channels live in the memory of one instance (decision 0020).
+// Channels live in the memory of one instance.
 package channels
 
 import (

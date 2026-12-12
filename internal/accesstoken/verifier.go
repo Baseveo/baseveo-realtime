@@ -22,7 +22,7 @@ const Audience = basetoken.Audience
 // ErrInvalidToken is returned for any token that is malformed, forged, expired or foreign.
 var ErrInvalidToken = errors.New("invalid access token")
 
-// Verifier checks access tokens against the public keys of baseveo-auth (decision 0015): this
+// Verifier checks access tokens against the public keys of baseveo-auth: this
 // service can verify tokens but holds nothing that could forge one.
 type Verifier struct {
 	verifier *basetoken.Verifier
@@ -38,13 +38,13 @@ func NewVerifier(keys []*basetoken.PublicKey, issuer string, now func() time.Tim
 	return &Verifier{verifier: verifier}, nil
 }
 
-// claims are the parts of a user token this service reads. The metadata objects (decision 0018)
+// claims are the parts of a user token this service reads. The metadata objects
 // stay raw: policies read them, this service does not.
 type claims struct {
 	UserMetadata json.RawMessage `json:"user_metadata"`
 	AppMetadata  json.RawMessage `json:"app_metadata"`
 	jwt.RegisteredClaims
-	// all is the whole payload, which policies read through baseveo.jwt() (decision 0023).
+	// all is the whole payload, which policies read through baseveo.jwt().
 	all json.RawMessage
 }
 
@@ -62,8 +62,8 @@ func (verified *claims) UnmarshalJSON(payload []byte) error {
 }
 
 // Verify checks the token's algorithm, key, signatures, issuer, audience, expiry and subject,
-// and returns the user ID, the expiry, the metadata, which tokens issued before decision 0018 do
-// not have, and every claim.
+// and returns the user ID, the expiry, the metadata, which older tokens issued before
+// metadata existed do not have, and every claim.
 func (verifier *Verifier) Verify(value string) (changes.SignedIn, error) {
 	var verified claims
 	if err := verifier.verifier.Verify(value, &verified); err != nil {

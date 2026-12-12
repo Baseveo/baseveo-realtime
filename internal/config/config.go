@@ -27,7 +27,7 @@ type Config struct {
 	JWTIssuer        string
 	StatementTimeout time.Duration
 	MaxSubscriptions int
-	// PublicChannels lets clients join channels that are not private (decision 0020).
+	// PublicChannels lets clients join channels that are not private.
 	PublicChannels       bool
 	MaxMessagesPerSecond int
 }
