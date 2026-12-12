@@ -1,0 +1,18 @@
+name: e2e
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    uses: Baseveo/.github/.github/workflows/reusable-e2e.yml@7bd22fcf11f667c222cccbac2931d812bcb331a4 # Baseveo/.github#4
+    secrets:
+      BASEVEO_SOURCE_READ_TOKEN: ${{ secrets.BASEVEO_SOURCE_READ_TOKEN }}

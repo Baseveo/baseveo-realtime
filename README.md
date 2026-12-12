@@ -127,6 +127,8 @@ Liveness probe: `GET /healthz`, which answers `{"service":"realtime","status":"o
 
 ## Checking
 
+The `e2e` workflow tests the proposed merge on internal pull requests (except Dependabot) and can also run manually. It builds this checkout with the other stack components and runs the [SDK end-to-end suite](https://github.com/Baseveo/baseveo-js#end-to-end-tests-from-source). The job summary lists the exact revisions.
+
 ```bash
 make check
 ```
