@@ -13,6 +13,6 @@ concurrency:
 
 jobs:
   e2e:
-    uses: Baseveo/.github/.github/workflows/reusable-e2e.yml@7bd22fcf11f667c222cccbac2931d812bcb331a4 # Baseveo/.github#4
+    uses: Baseveo/.github/.github/workflows/reusable-e2e.yml@a18c6826dcbfe4b9c7d584c9b0c12032ba9324e9 # main, 2026-12-14
     secrets:
       BASEVEO_SOURCE_READ_TOKEN: ${{ secrets.BASEVEO_SOURCE_READ_TOKEN }}
