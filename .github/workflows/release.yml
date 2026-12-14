@@ -1,6 +1,7 @@
 # Runs when a version tag (v1.2.3, v1.2.3-rc.1) is pushed: builds the image for amd64 and
 # arm64 and pushes it to ghcr.io. The CLI of the same version pulls this tag; a final version
-# also moves latest, which development CLIs pull.
+# also moves latest, which development CLIs pull. Once the image is pushed, publishes the
+# GitHub release with notes built from the commits since the previous version.
 name: release
 
 on:
@@ -9,7 +10,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -19,6 +19,9 @@ jobs:
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,3 +50,21 @@ jobs:
           build-args: VERSION=${{ github.ref_name }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # Published once the image is pushed, so that a release never names a missing image.
+  notes:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The whole history and its tags: the notes list the commits since the previous version.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: Baseveo/.github/actions/release-notes@66a8799f754b8c34312f24813d2266fda6dfb953 # main, 2026-12-14
+        with:
+          token: ${{ github.token }}
+          header: 'Part of Baseveo ${{ github.ref_name }}. Upgrade notes for the whole version: [baseveo-cli ${{ github.ref_name }}](https://github.com/Baseveo/baseveo-cli/releases/tag/${{ github.ref_name }}).'
