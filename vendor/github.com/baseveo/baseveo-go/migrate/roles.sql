@@ -39,7 +39,7 @@ CREATE OR REPLACE FUNCTION baseveo.app_metadata() RETURNS jsonb
     LANGUAGE sql STABLE
     AS $$ SELECT coalesce(nullif(current_setting('request.app_metadata', true), '')::jsonb, '{}'::jsonb) $$;
 
--- Every claim of the caller's access token, '{}' without one (decision 0023).
+-- Every claim of the caller's access token, '{}' without one.
 CREATE OR REPLACE FUNCTION baseveo.jwt() RETURNS jsonb
     LANGUAGE sql STABLE
     AS $$ SELECT coalesce(nullif(current_setting('request.claims', true), '')::jsonb, '{}'::jsonb) $$;

@@ -38,7 +38,7 @@ type Caller struct {
 	UserMetadata string
 	AppMetadata  string
 	// Claims are every claim of the caller's verified access token, as a JSON object, or empty
-	// for a caller without one. Policies read them through baseveo.jwt() (decision 0023).
+	// for a caller without one. Policies read them through baseveo.jwt().
 	Claims string
 }
 

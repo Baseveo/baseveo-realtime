@@ -33,14 +33,17 @@ func environment(values map[string]string) func(string) (string, bool) {
 }
 
 func TestLoadAppliesDefaults(t *testing.T) {
-	settings, err := config.Load(environment(map[string]string{"DATABASE_URL": "postgres://db", "JWT_PUBLIC_KEYS": publicKey, "GATEWAY_SECRET": gatewaySecret}))
+	settings, err := config.Load(environment(map[string]string{
+		"DATABASE_URL": "postgres://authenticator@db", "OWNER_DATABASE_URL": "postgres://owner@db", "JWT_PUBLIC_KEYS": publicKey, "GATEWAY_SECRET": gatewaySecret,
+	}))
 
 	require.NoError(t, err)
 	require.Len(t, settings.JWTPublicKeys, 1)
 	assert.Equal(t, publicKey, settings.JWTPublicKeys[0].Encode())
 	assert.Equal(t, config.Config{
 		Port:                 "8003",
-		DatabaseURL:          "postgres://db",
+		DatabaseURL:          "postgres://authenticator@db",
+		OwnerDatabaseURL:     "postgres://owner@db",
 		GatewaySecret:        gatewaySecret,
 		Schema:               "public",
 		JWTPublicKeys:        settings.JWTPublicKeys,
@@ -59,6 +62,7 @@ func TestLoadRefusesUnsafeOrInvalidSettings(t *testing.T) {
 		wantError string
 	}{
 		{name: "no database", values: map[string]string{"JWT_PUBLIC_KEYS": publicKey}, wantError: "DATABASE_URL is required"},
+		{name: "no owner database", values: map[string]string{"DATABASE_URL": "postgres://db", "JWT_PUBLIC_KEYS": publicKey}, wantError: "OWNER_DATABASE_URL is required"},
 		{name: "missing public keys", values: map[string]string{"DATABASE_URL": "postgres://db", "GATEWAY_SECRET": gatewaySecret}, wantError: "JWT_PUBLIC_KEYS: key 1: invalid access token key"},
 		{name: "malformed public keys", values: map[string]string{"DATABASE_URL": "postgres://db", "JWT_PUBLIC_KEYS": "not-a-key", "GATEWAY_SECRET": gatewaySecret}, wantError: "JWT_PUBLIC_KEYS: key 1: invalid access token key"},
 		{name: "missing gateway secret", values: map[string]string{"DATABASE_URL": "postgres://db", "JWT_PUBLIC_KEYS": publicKey}, wantError: "GATEWAY_SECRET must be at least 32 bytes"},

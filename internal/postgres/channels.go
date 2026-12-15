@@ -17,17 +17,17 @@ var errProbed = errors.New("rights probed")
 var extensions = []string{"broadcast", "presence"}
 
 // Authorize reads caller's rights in the private channel topic from the policies of
-// realtime.messages. It inserts one row per extension as the service's own role, which owns
-// the table, so the caller's SELECT policies have rows to judge; then, as the caller, it reads
+// realtime.messages. It inserts one row per extension as service_role, which bypasses row level
+// security, so the caller's SELECT policies have rows to judge; then, as the caller, it reads
 // them back and tries to insert its own. Everything is rolled back.
 func (catalog *Catalog) Authorize(ctx context.Context, caller callerrole.Caller, topic string) (channels.Rights, error) {
 	var rights channels.Rights
-	err := callerrole.Run(ctx, catalog.pool, caller, catalog.statementTimeout, func(transaction pgx.Tx) error {
-		// callerrole switched to the caller's role; the probes are written as the service's
-		// default role, the one that ran the migrations and owns realtime.messages. The
-		// caller's identity settings stay in place for the policies.
-		if _, err := transaction.Exec(ctx, "RESET ROLE"); err != nil {
-			return fmt.Errorf("leave caller role: %w", err)
+	err := callerrole.Run(ctx, catalog.requests, caller, catalog.statementTimeout, func(transaction pgx.Tx) error {
+		// callerrole switched to the caller's role; the probes are written as service_role.
+		// The login role this pool connects as cannot write them itself: it can only switch
+		// to the request roles. The caller's identity settings stay in place for the policies.
+		if _, err := transaction.Exec(ctx, "SET LOCAL ROLE "+callerrole.Service); err != nil {
+			return fmt.Errorf("switch to service_role for the probes: %w", err)
 		}
 		rows, err := transaction.Query(ctx,
 			`INSERT INTO realtime.messages (topic, extension) SELECT $1, unnest($2::text[]) RETURNING id`, topic, extensions)

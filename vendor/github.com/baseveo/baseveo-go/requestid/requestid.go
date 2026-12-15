@@ -1,5 +1,4 @@
-// Package requestid carries the ID the gateway gives each request (decision 0016,
-// baseveo-docs) into the service's context and log lines, so that the ID a client reports
+// Package requestid carries the ID the gateway gives each request into the service's context and log lines, so that the ID a client reports
 // finds the request in every log.
 package requestid
 
