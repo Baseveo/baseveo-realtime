@@ -20,6 +20,6 @@ concurrency:
 
 jobs:
   security:
-    uses: Baseveo/.github/.github/workflows/reusable-security.yml@a18c6826dcbfe4b9c7d584c9b0c12032ba9324e9 # main, 2026-12-14
+    uses: Baseveo/.github/.github/workflows/reusable-security.yml@980815e944bcd81b1044332226f7a4c048873e3b # main, 2026-12-15
     with:
       go: true
