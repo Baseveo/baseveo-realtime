@@ -1,5 +1,5 @@
 // Package accesstoken signs and verifies the access tokens of Baseveo users with a hybrid of
-// ML-DSA-65 (post-quantum, FIPS 204) and Ed25519 (decision 0015). A token is valid only when
+// ML-DSA-65 (post-quantum, FIPS 204) and Ed25519. A token is valid only when
 // both signatures are, so it stays safe as long as either scheme holds.
 //
 // baseveo-auth signs with a PrivateKey; the services that check tokens hold only PublicKeys, so

@@ -17,8 +17,13 @@ var internalSchemas = []string{"auth", "rest", "storage", "realtime", "baseveo",
 
 // Config holds the realtime service settings.
 type Config struct {
-	Port        string
+	Port string
+	// DatabaseURL connects as the login role visibility checks run from, which can reach
+	// nothing but the three request roles.
 	DatabaseURL string
+	// OwnerDatabaseURL connects as the user with the REPLICATION attribute that owns the
+	// publication: for the migrations, the change stream and the service's own catalog reads.
+	OwnerDatabaseURL string
 	// GatewaySecret is what the gateway sends to show that a request comes from it.
 	GatewaySecret string
 	Schema        string
@@ -37,14 +42,18 @@ func Load(lookup func(string) (string, bool)) (Config, error) {
 	var problems []error
 
 	settings := Config{
-		Port:          valueOr(lookup, "PORT", "8003"),
-		DatabaseURL:   valueOr(lookup, "DATABASE_URL", ""),
-		GatewaySecret: valueOr(lookup, "GATEWAY_SECRET", ""),
-		Schema:        valueOr(lookup, "DB_SCHEMA", "public"),
-		JWTIssuer:     valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
+		Port:             valueOr(lookup, "PORT", "8003"),
+		DatabaseURL:      valueOr(lookup, "DATABASE_URL", ""),
+		OwnerDatabaseURL: valueOr(lookup, "OWNER_DATABASE_URL", ""),
+		GatewaySecret:    valueOr(lookup, "GATEWAY_SECRET", ""),
+		Schema:           valueOr(lookup, "DB_SCHEMA", "public"),
+		JWTIssuer:        valueOr(lookup, "JWT_ISSUER", "baseveo-auth"),
 	}
 	if settings.DatabaseURL == "" {
 		problems = append(problems, errors.New("DATABASE_URL is required"))
+	}
+	if settings.OwnerDatabaseURL == "" {
+		problems = append(problems, errors.New("OWNER_DATABASE_URL is required: the owner runs the migrations and the change stream, and DATABASE_URL is now the login role requests run from"))
 	}
 	if len(settings.GatewaySecret) < gatewayauth.MinimumSecretBytes {
 		problems = append(problems, fmt.Errorf("GATEWAY_SECRET must be at least %d bytes", gatewayauth.MinimumSecretBytes))

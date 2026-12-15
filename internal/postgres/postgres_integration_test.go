@@ -69,7 +69,37 @@ func setUp(t *testing.T) (string, *pgxpool.Pool, *postgres.Catalog) {
 	require.NoError(t, err)
 	_, err = pool.Exec(t.Context(), "INSERT INTO realtime_tests.notes (id, owner, title, score) VALUES (1, $1, 'hello', 1.5)", aliceID)
 	require.NoError(t, err)
-	return url, pool, postgres.NewCatalog(pool, schema, 5*time.Second)
+	return url, pool, postgres.NewCatalog(loginPool(t, pool), pool, schema, 5*time.Second)
+}
+
+const (
+	testLoginRole     = "realtime_tests_login"
+	testLoginPassword = "realtime-tests-login-password"
+)
+
+// loginPool connects as a login role that can reach nothing but the three request roles, as
+// the service's request pool does in production, after creating it with the superuser pool.
+func loginPool(t *testing.T, superuserPool *pgxpool.Pool) *pgxpool.Pool {
+	t.Helper()
+	_, err := superuserPool.Exec(t.Context(), `
+		DO $$
+		BEGIN
+			IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '`+testLoginRole+`') THEN
+				CREATE ROLE `+testLoginRole+` LOGIN NOINHERIT PASSWORD '`+testLoginPassword+`';
+			END IF;
+		END
+		$$;
+		GRANT anon, authenticated, service_role TO `+testLoginRole)
+	require.NoError(t, err)
+
+	settings := superuserPool.Config().Copy()
+	settings.ConnConfig.User = testLoginRole
+	settings.ConnConfig.Password = testLoginPassword
+	pool, err := pgxpool.NewWithConfig(t.Context(), settings)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	require.NoError(t, callerrole.CheckLoginRole(t.Context(), pool))
+	return pool
 }
 
 func TestDescribeReadsColumnsKeyAndPublication(t *testing.T) {
@@ -313,4 +343,25 @@ func waitForSlot(t *testing.T, pool *pgxpool.Pool) {
 		).Scan(&active)
 		return err == nil && active
 	}, 10*time.Second, 50*time.Millisecond)
+}
+
+func TestAPolicyThatResetsTheRoleCannotReadWhatOnlyTheOwnerMay(t *testing.T) {
+	_, pool, catalog := setUp(t)
+	_, err := pool.Exec(t.Context(), `
+		CREATE FUNCTION realtime_tests.drafts_after_reset() RETURNS bigint LANGUAGE plpgsql AS $$
+			BEGIN
+				RESET ROLE;
+				RETURN (SELECT count(*) FROM realtime_tests.drafts);
+			END $$;
+		GRANT EXECUTE ON FUNCTION realtime_tests.drafts_after_reset() TO authenticated;
+		CREATE POLICY reset_role ON realtime_tests.notes AS RESTRICTIVE FOR SELECT TO authenticated
+			USING (realtime_tests.drafts_after_reset() >= 0)`)
+	require.NoError(t, err)
+	table, err := catalog.Describe(t.Context(), "notes")
+	require.NoError(t, err)
+
+	_, visible, err := catalog.Row(t.Context(), alice, table, key1, nil)
+
+	require.NoError(t, err)
+	assert.False(t, visible, "the policy's read of drafts is refused, so the row stays hidden")
 }

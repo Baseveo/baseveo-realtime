@@ -1,4 +1,4 @@
-// Package httperror writes the JSON error responses of decision 0016 (baseveo-docs) that every
+// Package httperror writes the JSON error responses that every
 // Baseveo service shares: the response body itself, the 404 and 405 answers for requests no
 // route serves, and the errors for a JSON request body that cannot be read.
 package httperror
@@ -9,7 +9,7 @@ import (
 	"net/http"
 )
 
-// Response is the body of a failed request, in the format of decision 0016: Error and Message
+// Response is the body of a failed request, in the format every service shares: Error and Message
 // always, the other fields only when they apply.
 type Response struct {
 	// Error is the stable code of the error, such as "not_found".

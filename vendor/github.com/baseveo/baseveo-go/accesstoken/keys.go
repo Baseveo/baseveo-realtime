@@ -140,7 +140,7 @@ func (key *PublicKey) material() []byte {
 
 // JWK is a public key as published in a JSON Web Key Set. The key type follows the IETF
 // drafts for ML-DSA and composite keys ("AKP"); the algorithm stays private until they are
-// final (decision 0015).
+// final.
 type JWK struct {
 	KeyType   string `json:"kty"`
 	Algorithm string `json:"alg"`

@@ -42,14 +42,20 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 
 // Catalog implements changes.Catalog on the exposed schema.
 type Catalog struct {
-	pool             *pgxpool.Pool
+	// requests connects as a login role that can only switch to the request roles: visibility
+	// checks run there as the caller, with the project's policies, and a RESET ROLE in them
+	// stops at it.
+	requests *pgxpool.Pool
+	// service connects as the owner, for the service's own catalog reads, which run no
+	// project SQL.
+	service          *pgxpool.Pool
 	schema           string
 	statementTimeout time.Duration
 }
 
 // NewCatalog returns the catalog of schema. Each visibility check is cancelled after statementTimeout.
-func NewCatalog(pool *pgxpool.Pool, schema string, statementTimeout time.Duration) *Catalog {
-	return &Catalog{pool: pool, schema: schema, statementTimeout: statementTimeout}
+func NewCatalog(requests, service *pgxpool.Pool, schema string, statementTimeout time.Duration) *Catalog {
+	return &Catalog{requests: requests, service: service, schema: schema, statementTimeout: statementTimeout}
 }
 
 type describedColumn struct {
@@ -62,7 +68,7 @@ type describedColumn struct {
 // Describe reads the columns, primary key and publication of a table. It is read on every use,
 // so schema changes apply at once.
 func (catalog *Catalog) Describe(ctx context.Context, table string) (changes.TableInfo, error) {
-	rows, err := catalog.pool.Query(ctx, `
+	rows, err := catalog.service.Query(ctx, `
 		SELECT attribute.attname,
 		       format_type(attribute.atttypid, attribute.atttypmod),
 		       array_position(primary_index.indkey::int2[], attribute.attnum),
@@ -117,7 +123,7 @@ func (catalog *Catalog) Describe(ctx context.Context, table string) (changes.Tab
 // MayRead reports whether role may select from table at all, row level security aside.
 func (catalog *Catalog) MayRead(ctx context.Context, role, table string) (bool, error) {
 	var allowed bool
-	err := catalog.pool.QueryRow(ctx,
+	err := catalog.service.QueryRow(ctx,
 		"SELECT has_schema_privilege($1, $2, 'USAGE') AND has_table_privilege($1, $3, 'SELECT')",
 		role, catalog.schema, catalog.qualified(table),
 	).Scan(&allowed)
@@ -131,7 +137,7 @@ func (catalog *Catalog) MayRead(ctx context.Context, role, table string) (bool, 
 // has it disabled, or the role has BYPASSRLS. An unknown role sees nothing.
 func (catalog *Catalog) SeesAllRows(ctx context.Context, role, table string) (bool, error) {
 	var seesAll bool
-	err := catalog.pool.QueryRow(ctx, `
+	err := catalog.service.QueryRow(ctx, `
 		SELECT NOT relation.relrowsecurity OR member.rolbypassrls
 		FROM pg_catalog.pg_class AS relation, pg_catalog.pg_roles AS member
 		WHERE relation.oid = $1::text::regclass AND member.rolname = $2`,
@@ -163,7 +169,7 @@ func (catalog *Catalog) Row(ctx context.Context, caller callerrole.Caller, table
 		catalog.qualified(table.Name), strings.Join(conditions, " AND "))
 
 	var record json.RawMessage
-	err := callerrole.Run(ctx, catalog.pool, caller, catalog.statementTimeout, func(transaction pgx.Tx) error {
+	err := callerrole.Run(ctx, catalog.requests, caller, catalog.statementTimeout, func(transaction pgx.Tx) error {
 		return transaction.QueryRow(ctx, statement, arguments...).Scan(&record)
 	})
 	switch {
@@ -185,7 +191,7 @@ func (catalog *Catalog) KeyRecord(ctx context.Context, table changes.TableInfo, 
 		pairs = append(pairs, fmt.Sprintf("$%d::text, CAST($%d::text AS %s)", len(arguments)-1, len(arguments), table.Columns[column.Name]))
 	}
 	var record json.RawMessage
-	err := catalog.pool.QueryRow(ctx, "SELECT jsonb_build_object("+strings.Join(pairs, ", ")+")", arguments...).Scan(&record)
+	err := catalog.service.QueryRow(ctx, "SELECT jsonb_build_object("+strings.Join(pairs, ", ")+")", arguments...).Scan(&record)
 	if err != nil {
 		return nil, fmt.Errorf("build key record: %w", err)
 	}
@@ -197,7 +203,7 @@ func (catalog *Catalog) KeyRecord(ctx context.Context, table changes.TableInfo, 
 func (catalog *Catalog) Matches(ctx context.Context, table changes.TableInfo, filter changes.Filter, value string) (bool, error) {
 	columnType := table.Columns[filter.Column]
 	var matches bool
-	err := catalog.pool.QueryRow(ctx,
+	err := catalog.service.QueryRow(ctx,
 		fmt.Sprintf("SELECT coalesce(CAST($1::text AS %[1]s) = CAST($2::text AS %[1]s), false)", columnType),
 		value, filter.Value,
 	).Scan(&matches)

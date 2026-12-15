@@ -16,7 +16,7 @@ import (
 	"github.com/baseveo/baseveo-go/suggest"
 )
 
-// BodyDecoder reads JSON request bodies into structs, and answers with a decision 0016 error
+// BodyDecoder reads JSON request bodies into structs, and answers with the shared error format
 // when it cannot: reason invalid_json with the position of a syntax error, unknown_field with
 // the accepted fields, invalid_field_type, or body_too_large.
 type BodyDecoder struct {

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 )
 
 // SecretHeader carries the service's secret from the gateway. The gateway removes any value a
@@ -23,15 +24,32 @@ const MinimumSecretBytes = 32
 // ErrWeakSecret reports a secret shorter than MinimumSecretBytes.
 var ErrWeakSecret = errors.New("gateway secret too short")
 
+// ErrPlaceholderSecret reports a secret copied from an example file, which is public.
+var ErrPlaceholderSecret = errors.New("gateway secret is an example value")
+
+// placeholderMarker is the word every example key and secret of Baseveo contains, so that a
+// copied example file is refused instead of starting with values anyone can read.
+const placeholderMarker = "change-me"
+
+// IsPlaceholder reports whether value is an example value that must be replaced, whatever its
+// case. The gateway and the dashboard apply the same rule to the API keys.
+func IsPlaceholder(value string) bool {
+	return strings.Contains(strings.ToLower(value), placeholderMarker)
+}
+
 // Guard checks that requests carry the service's secret.
 type Guard struct {
 	secret []byte
 }
 
-// New returns a guard for secret, which must be at least MinimumSecretBytes long.
+// New returns a guard for secret, which must be at least MinimumSecretBytes long and not an
+// example value.
 func New(secret string) (Guard, error) {
 	if len(secret) < MinimumSecretBytes {
 		return Guard{}, fmt.Errorf("%w: use at least %d bytes", ErrWeakSecret, MinimumSecretBytes)
+	}
+	if IsPlaceholder(secret) {
+		return Guard{}, fmt.Errorf("%w: generate one with openssl rand -base64 48", ErrPlaceholderSecret)
 	}
 	return Guard{secret: []byte(secret)}, nil
 }
