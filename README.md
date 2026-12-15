@@ -19,6 +19,10 @@ A subscriber receives a change if their role has `SELECT` on the table and, for 
 
 A filter on a delete compares the old value carried by the stream, which RLS does not protect. On a table where RLS is enabled, a role that does not bypass it (everything except `service_role`) therefore only receives a filtered delete if the filter is on the primary key: otherwise each message would tell it whether a row it cannot read had that value. A `DELETE` subscription filtered outside the key is refused in that case (`invalid_filter`); a `*` subscription filtered outside the key receives its INSERTs and UPDATEs, but not the deletes.
 
+## Public channels
+
+With `PUBLIC_CHANNELS=true`, the default, any client holding the anon key can join any public channel, send to it and receive from it: a public channel carries no access check. Use private channels for anything that is not meant for every visitor, or set `PUBLIC_CHANNELS=false`.
+
 ## Private channels
 
 A channel joined with `"private": true` is only open to clients that the RLS policies of `realtime.messages` let through. The `SELECT` policy grants the right to receive, the `INSERT` policy (`WITH CHECK`) the right to send, for each `extension`: `broadcast` or `presence`. Without a policy, a private channel is closed to `anon` and `authenticated`; `service_role` enters everywhere.
