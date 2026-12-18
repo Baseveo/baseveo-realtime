@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -63,6 +64,7 @@ type describedColumn struct {
 	columnType  string
 	keyPosition *int32
 	published   bool
+	exactType   string
 }
 
 // Describe reads the columns, primary key and publication of a table. It is read on every use,
@@ -75,7 +77,8 @@ func (catalog *Catalog) Describe(ctx context.Context, table string) (changes.Tab
 		       EXISTS (
 		           SELECT FROM pg_catalog.pg_publication_tables AS published
 		           WHERE published.pubname = $3 AND published.schemaname = $1 AND published.tablename = $2
-		       )
+		       ),
+		       `+exactTypeSQL("attribute.atttypid")+`
 		FROM pg_catalog.pg_class AS relation
 		JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = relation.relnamespace
 		JOIN pg_catalog.pg_attribute AS attribute ON attribute.attrelid = relation.oid
@@ -93,7 +96,7 @@ func (catalog *Catalog) Describe(ctx context.Context, table string) (changes.Tab
 	}
 	columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (describedColumn, error) {
 		var column describedColumn
-		err := row.Scan(&column.name, &column.columnType, &column.keyPosition, &column.published)
+		err := row.Scan(&column.name, &column.columnType, &column.keyPosition, &column.published, &column.exactType)
 		return column, err
 	})
 	if err != nil {
@@ -103,10 +106,13 @@ func (catalog *Catalog) Describe(ctx context.Context, table string) (changes.Tab
 		return changes.TableInfo{}, changes.ErrTableNotFound
 	}
 
-	info := changes.TableInfo{Name: table, Columns: map[string]string{}, Published: columns[0].published}
+	info := changes.TableInfo{Name: table, Columns: map[string]string{}, ExactTypes: map[string]string{}, Published: columns[0].published}
 	var key []describedColumn
 	for _, column := range columns {
 		info.Columns[column.name] = column.columnType
+		if column.exactType != "" {
+			info.ExactTypes[column.name] = column.exactType
+		}
 		if column.keyPosition != nil {
 			key = append(key, column)
 		}
@@ -165,8 +171,7 @@ func (catalog *Catalog) Row(ctx context.Context, caller callerrole.Caller, table
 		arguments = append(arguments, filter.Value)
 		conditions = append(conditions, catalog.equals(table, "row_found", filter.Column, len(arguments)))
 	}
-	statement := fmt.Sprintf("SELECT to_jsonb(row_found) FROM %s AS row_found WHERE %s",
-		catalog.qualified(table.Name), strings.Join(conditions, " AND "))
+	statement := rowStatement(catalog.qualified(table.Name), table, strings.Join(conditions, " AND "))
 
 	var record json.RawMessage
 	err := callerrole.Run(ctx, catalog.requests, caller, catalog.statementTimeout, func(transaction pgx.Tx) error {
@@ -181,14 +186,13 @@ func (catalog *Catalog) Row(ctx context.Context, caller callerrole.Caller, table
 	return record, true, nil
 }
 
-// KeyRecord builds the key as a JSON object, each value cast to its column's type so that an
-// integer key is a JSON number, as it is in a full record.
+// KeyRecord builds the key as a JSON object, each value written as in a full record.
 func (catalog *Catalog) KeyRecord(ctx context.Context, table changes.TableInfo, key []changes.Column) (json.RawMessage, error) {
 	pairs := make([]string, 0, len(key))
 	arguments := make([]any, 0, 2*len(key))
 	for _, column := range key {
 		arguments = append(arguments, column.Name, column.Value)
-		pairs = append(pairs, fmt.Sprintf("$%d::text, CAST($%d::text AS %s)", len(arguments)-1, len(arguments), table.Columns[column.Name]))
+		pairs = append(pairs, keyPair(table, column.Name, len(arguments)))
 	}
 	var record json.RawMessage
 	err := catalog.service.QueryRow(ctx, "SELECT jsonb_build_object("+strings.Join(pairs, ", ")+")", arguments...).Scan(&record)
@@ -214,6 +218,47 @@ func (catalog *Catalog) Matches(ctx context.Context, table changes.TableInfo, fi
 		return false, fmt.Errorf("compare filter value: %w", err)
 	}
 	return matches, nil
+}
+
+// rowStatement reads the row of qualifiedTable, aliased row_found, that conditions select, as
+// a JSON object. When the table has exact numbers, its columns are listed so that those are
+// read as text, which to_jsonb writes as strings, as rest does.
+func rowStatement(qualifiedTable string, table changes.TableInfo, conditions string) string {
+	if len(table.ExactTypes) == 0 {
+		return fmt.Sprintf("SELECT to_jsonb(row_found) FROM %s AS row_found WHERE %s", qualifiedTable, conditions)
+	}
+	names := slices.Sorted(maps.Keys(table.Columns))
+	columns := make([]string, 0, len(names))
+	for _, name := range names {
+		reference := pgx.Identifier{"row_found", name}.Sanitize()
+		if exactType, exact := table.ExactTypes[name]; exact {
+			reference = exactAsText(reference, exactType) + " AS " + pgx.Identifier{name}.Sanitize()
+		}
+		columns = append(columns, reference)
+	}
+	return fmt.Sprintf("SELECT to_jsonb(exact_row) FROM (SELECT %s FROM %s AS row_found WHERE %s) AS exact_row",
+		strings.Join(columns, ", "), qualifiedTable, conditions)
+}
+
+// keyPair writes the name and the value of a key column for jsonb_build_object, from the
+// parameters valueParameter-1 (name) and valueParameter (value as text). The value is cast to
+// the column's type, so that an integer key is a JSON number as in a full record, and an exact
+// number is then written as text, Postgres's own form of it.
+func keyPair(table changes.TableInfo, column string, valueParameter int) string {
+	value := fmt.Sprintf("CAST($%d::text AS %s)", valueParameter, table.Columns[column])
+	if exactType, exact := table.ExactTypes[column]; exact {
+		value = exactAsText(value, exactType)
+	}
+	return fmt.Sprintf("$%d::text, %s", valueParameter-1, value)
+}
+
+// exactAsText casts expression, of the exact number type exactType, to text, or to text[] for
+// an array, whose NULL elements stay NULL.
+func exactAsText(expression, exactType string) string {
+	if strings.HasSuffix(exactType, "[]") {
+		return "CAST(" + expression + " AS text[])"
+	}
+	return "CAST(" + expression + " AS text)"
 }
 
 func (catalog *Catalog) qualified(table string) string {

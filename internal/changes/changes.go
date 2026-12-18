@@ -96,6 +96,10 @@ type TableInfo struct {
 	Name string
 	// Columns maps each column name to its type, as format_type writes it.
 	Columns map[string]string
+	// ExactTypes maps each column of exact numbers, read through domains, to numeric or
+	// bigint, or numeric[] or bigint[] for their arrays. Their values are sent as JSON
+	// strings, which JavaScript cannot round as it rounds numbers.
+	ExactTypes map[string]string
 	// Key lists the primary key columns, which identify a row.
 	Key []string
 	// Published reports whether the table is in the realtime publication.
