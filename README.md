@@ -80,11 +80,12 @@ Server to client: `subscribed`, `unsubscribed`, `joined {id, presence_key}`, `le
 
 ```json
 {"type": "change", "id": "1", "table": "notes", "event": "UPDATE",
- "record": {"id": 1, "title": "..."}, "old_record": null, "commit_timestamp": "2026-12-04T10:00:00.123Z"}
+ "record": {"id": "1", "title": "..."}, "old_record": null, "commit_timestamp": "2026-12-04T10:00:00.123Z"}
 ```
 
 - `record` is the row as the subscriber reads it at send time, `null` for a delete. If a later transaction has already deleted it, the change is not sent.
 - `old_record` only contains the old primary key, when the change deleted or modified it.
+- Values have the same JSON form as in rest: `numeric` and `bigint` values, keys included, are strings with their exact digits (`"19.90"`, `"1"` for the `bigint` key above), as its ["Numbers"](https://github.com/Baseveo/baseveo-rest#numbers) section explains; `integer` and floats stay numbers. A `filter` on such a column still compares numbers: `amount=eq.150` matches `"150.00"`.
 - A client that is too slow (256 messages pending) is disconnected with code 1013.
 
 ### Errors

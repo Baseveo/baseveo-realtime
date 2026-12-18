@@ -109,10 +109,11 @@ func TestDescribeReadsColumnsKeyAndPublication(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, changes.TableInfo{
-		Name:      "notes",
-		Columns:   map[string]string{"title": "text", "id": "bigint", "owner": "uuid", "score": "numeric"},
-		Key:       []string{"id"},
-		Published: true,
+		Name:       "notes",
+		Columns:    map[string]string{"title": "text", "id": "bigint", "owner": "uuid", "score": "numeric"},
+		ExactTypes: map[string]string{"id": "bigint", "score": "numeric"},
+		Key:        []string{"id"},
+		Published:  true,
 	}, info)
 }
 
@@ -241,7 +242,7 @@ func TestRowReturnsTheRecordAsJSON(t *testing.T) {
 	record, _, err := catalog.Row(t.Context(), alice, table, key1, nil)
 
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"id":1,"owner":"`+aliceID+`","title":"hello","score":1.5}`, string(record))
+	assert.JSONEq(t, `{"id":"1","owner":"`+aliceID+`","title":"hello","score":"1.5"}`, string(record))
 }
 
 func TestKeyRecordTypesTheValues(t *testing.T) {
@@ -252,7 +253,7 @@ func TestKeyRecordTypesTheValues(t *testing.T) {
 	record, err := catalog.KeyRecord(t.Context(), table, key1)
 
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"id":1}`, string(record))
+	assert.JSONEq(t, `{"id":"1"}`, string(record))
 }
 
 func TestMatchesComparesAsTheColumnType(t *testing.T) {
