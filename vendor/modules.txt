@@ -1,4 +1,4 @@
-# github.com/baseveo/baseveo-go v0.11.0
+# github.com/baseveo/baseveo-go v0.12.0
 ## explicit; go 1.27.0
 github.com/baseveo/baseveo-go/accesstoken
 github.com/baseveo/baseveo-go/callerrole
