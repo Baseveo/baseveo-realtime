@@ -6,7 +6,7 @@ ARG TARGETOS TARGETARCH
 ARG VERSION=dev
 WORKDIR /source
 COPY . .
-# Dependencies come from vendor/: the build needs no access to the private baseveo-go repo.
+# Dependencies come from vendor/: the build downloads no module, baseveo-go included.
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=vendor -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/realtime ./cmd/realtime
 
 FROM gcr.io/distroless/static-debian12:nonroot
