@@ -56,8 +56,7 @@ jobs:
       - run: make test-integration
         env:
           BASEVEO_REALTIME_TEST_DATABASE_URL: postgres://postgres:test@127.0.0.1:5432/postgres?sslmode=disable
-      # GitHub-hosted runners start clean, but a runner that keeps containers between jobs (as
-      # the self-hosted one does) would block the next run: remove this one even after a failure.
+      # Clean up the test container even if the integration suite fails.
       - name: Remove the disposable Postgres
         if: ${{ always() }}
         run: docker rm --force --volumes test-db
