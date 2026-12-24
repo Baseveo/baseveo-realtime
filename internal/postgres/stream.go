@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pglogrepl"
@@ -41,12 +42,23 @@ type Stream struct {
 	logger *slog.Logger
 	// firstRetry is the delay before the first reconnection; it then doubles up to longestRetry.
 	firstRetry time.Duration
+	// streaming is true while a connection streams changes.
+	streaming atomic.Bool
 }
 
 // NewStream returns a stream of the tables of schema, read through the database at url. The
 // database user needs the REPLICATION attribute.
 func NewStream(url, schema string, logger *slog.Logger) *Stream {
 	return &Stream{url: url, schema: schema, logger: logger, firstRetry: firstRetry}
+}
+
+// Check returns an error while changes are not streamed: before the first connection is ready,
+// and from its loss until the next one is.
+func (stream *Stream) Check(context.Context) error {
+	if !stream.streaming.Load() {
+		return errors.New("the replication stream is not connected")
+	}
+	return nil
 }
 
 // Run streams changes to receiver until ctx ends, reconnecting after failures. Each connection
@@ -116,6 +128,8 @@ func (stream *Stream) follow(ctx context.Context, receiver Receiver) error {
 	// between its read and the slot. The first connection counts too, as clients can subscribe
 	// before it is ready.
 	receiver.Missed(ctx)
+	stream.streaming.Store(true)
+	defer stream.streaming.Store(false)
 
 	decoder := newDecoder(stream.schema)
 	nextStatus := time.Now().Add(statusInterval)
