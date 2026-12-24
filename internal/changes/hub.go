@@ -214,6 +214,6 @@ func (hub *Hub) Missed(_ context.Context) {
 	hub.mutex.Unlock()
 
 	for _, session := range sessions {
-		session.reply(replyMessage{Type: "error", Code: "changes_missed", Message: "the change stream was interrupted; read the data again"})
+		session.reply(replyMessage{Type: "error", Code: "changes_missed", Message: "changes may have been lost; read the data again"})
 	}
 }

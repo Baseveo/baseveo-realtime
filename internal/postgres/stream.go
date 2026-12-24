@@ -28,8 +28,9 @@ const (
 // Receiver is what the stream hands the committed changes to.
 type Receiver interface {
 	Dispatch(ctx context.Context, change changes.Change)
-	// Missed is called when changes may have been lost, after a reconnection or a transaction
-	// too big to stream, so clients know to read the data again.
+	// Missed is called when changes may have been lost, so clients know to read the data again:
+	// once a connection starts streaming, or after a transaction too big to stream. Every change
+	// committed after the call is dispatched, unless Missed is called again.
 	Missed(ctx context.Context)
 }
 
@@ -38,24 +39,23 @@ type Stream struct {
 	url    string
 	schema string
 	logger *slog.Logger
+	// firstRetry is the delay before the first reconnection; it then doubles up to longestRetry.
+	firstRetry time.Duration
 }
 
 // NewStream returns a stream of the tables of schema, read through the database at url. The
 // database user needs the REPLICATION attribute.
 func NewStream(url, schema string, logger *slog.Logger) *Stream {
-	return &Stream{url: url, schema: schema, logger: logger}
+	return &Stream{url: url, schema: schema, logger: logger, firstRetry: firstRetry}
 }
 
 // Run streams changes to receiver until ctx ends, reconnecting after failures. Each connection
 // uses its own temporary slot, which Postgres drops with the connection: a stopped service
 // leaves no slot holding back WAL. The price is that changes made while disconnected are lost,
-// which receiver.Missed reports.
+// which receiver.Missed reports once the stream is back, never for an attempt that failed.
 func (stream *Stream) Run(ctx context.Context, receiver Receiver) {
-	retry := firstRetry
-	for connections := 0; ; connections++ {
-		if connections > 0 {
-			receiver.Missed(ctx)
-		}
+	retry := stream.firstRetry
+	for {
 		started := time.Now()
 		err := stream.follow(ctx, receiver)
 		if ctx.Err() != nil {
@@ -63,7 +63,7 @@ func (stream *Stream) Run(ctx context.Context, receiver Receiver) {
 		}
 		// A connection that worked for a while is not part of a series of failures.
 		if time.Since(started) > longestRetry {
-			retry = firstRetry
+			retry = stream.firstRetry
 		}
 		stream.logger.ErrorContext(ctx, "replication stream stopped, reconnecting", "error", err, "retry_in", retry)
 		select {
@@ -112,6 +112,10 @@ func (stream *Stream) follow(ctx context.Context, receiver Receiver) error {
 		return fmt.Errorf("start replication: %w", err)
 	}
 	stream.logger.InfoContext(ctx, "streaming changes", "slot", slot, "schema", stream.schema)
+	// Only now: a client that reads again before the slot exists would miss what is written
+	// between its read and the slot. The first connection counts too, as clients can subscribe
+	// before it is ready.
+	receiver.Missed(ctx)
 
 	decoder := newDecoder(stream.schema)
 	nextStatus := time.Now().Add(statusInterval)
