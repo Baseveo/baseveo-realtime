@@ -116,7 +116,7 @@ The handshake answers in JSON, in the services' HTTP error format (`error` / `re
 | `PORT` | `8003` | Listening port |
 | `DATABASE_URL` | required | The login role visibility checks run from: `NOINHERIT`, a member of `anon`, `authenticated` and `service_role` and of nothing else, owning nothing (checked at start-up). A `RESET ROLE` in a project's policy then stops at this role. `baseveo-infra` creates it as `baseveo_authenticator`; the `baseveo-rest` README shows the two statements |
 | `OWNER_DATABASE_URL` | required | Postgres database, with `wal_level=logical`; the user must have the `REPLICATION` attribute (`baseveo_realtime`, acting as `baseveo_platform`, in `baseveo-infra`). Runs the migrations, the change stream and the service's own catalog reads, none of which run project SQL. When it is not the owner of the database, it must be a member of it: the migrations hand `realtime.messages` and the `baseveo_realtime` publication to the database owner, who writes the project's policies and publishes its tables |
-| `GATEWAY_SECRET` | required | The service's own secret, which the gateway sends in `X-Baseveo-Gateway-Secret`; at least 32 bytes. Without it, every route except `/healthz` answers 401 |
+| `GATEWAY_SECRET` | required | The service's own secret, which the gateway sends in `X-Baseveo-Gateway-Secret`; at least 32 bytes. Without it, every route except `/healthz` and `/readyz` answers 401 |
 | `JWT_PUBLIC_KEYS` | required | Public keys of the access tokens sent in `auth` (hybrid ML-DSA-65 + Ed25519 signature), comma-separated; `auth generate-signing-key` prints them |
 | `JWT_ISSUER` | `baseveo-auth` | Expected token issuer |
 | `DB_SCHEMA` | `public` | Broadcast schema; internal schemas are refused |
@@ -132,6 +132,8 @@ make build && DATABASE_URL=... OWNER_DATABASE_URL=... JWT_PUBLIC_KEYS=... GATEWA
 ```
 
 Liveness probe: `GET /healthz`, which answers `{"service":"realtime","status":"ok","version"}`: the release tag, or `dev` for a local build. Through the gateway: `GET /realtime/v1/healthz` with an API key.
+
+`GET /readyz` says whether the service can serve requests now, where `/healthz` only says that its process runs. It answers 200, or 503 when the database does not answer or the change stream is not connected: `{"service":"realtime","status":"unavailable","version":"v1.2.3","checks":{"database":"ready","replication":"unavailable"}}`. The reason is in the service's log (`not ready`, then `ready again`), never in the answer. The service recovers by itself (the stream reconnects within 30 seconds): restarting it would not help. The checks last 2 seconds at most, and nothing listens before the migrations are applied. In the image, `/realtime healthcheck` asks for it and exits with 1 when the service is not ready.
 
 ## Checking
 

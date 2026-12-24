@@ -38,5 +38,5 @@ Baseveo Go service: Postgres row changes pushed over WebSocket to authorized sub
 - Table-driven tests with testify, Arrange-Act-Assert; the domain's unit tests use the fakes in `internal/changes/fakes_test.go`.
 - A new migration is a new `NNNN_name.sql` file; never change a migration that has already shipped.
 - `github.com/baseveo/baseveo-go` (migrations, `callerrole`) is vendored in `vendor/`: after a new tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
-- Every route except `GET /healthz` registers on the `api` mux, wrapped by `gatewayauth` (baseveo-go): nothing else on the root mux, otherwise the route accepts identity headers from anyone.
+- Every route except `GET /healthz` and `GET /readyz` registers on the `api` mux, wrapped by `gatewayauth` (baseveo-go): nothing else on the root mux, otherwise the route accepts identity headers from anyone.
 - `internal/accesstoken` is an adapted copy of the gateway's: to be extracted into baseveo-go at the third copy.
