@@ -103,7 +103,9 @@ Errors follow the format shared by the Baseveo services (`{"error", "message"}` 
 | `internal_error` | on a private channel: unreadable policies; the channel is not opened, or closed if it was |
 | `invalid_token` | `invalid_token`, `token_expired` (refresh the session and send another `auth`); in both cases the connection falls back to the API key's role |
 | `token_expired` | token expired during the connection: the connection falls back to the API key's role; send another `auth` |
-| `changes_missed` | stream interrupted: reread the data |
+| `changes_missed` | changes may have been lost: reread the data (see below) |
+
+`changes_missed` goes to every connection, whatever its subscriptions, in two cases: the change stream has just started or resumed, or a transaction was too big to stream. The stream is then already running, so data read after this message, plus the changes that follow, is complete. A change can be in both: apply it by primary key. Nothing is sent while the stream is down or when a reconnection attempt fails; those are in the service's logs. The message does not say which changes were lost, and does not cover the messages of channels.
 
 The handshake answers in JSON, in the services' HTTP error format (`error` / `reason`): `unauthorized` / `missing_identity` (401), `invalid_token` / `token_expired` (401), `upgrade_required` / `not_a_websocket` or `unsupported_websocket_version` (426, only version 13 is accepted), `invalid_handshake` / `missing_websocket_key` (400), `not_found` / `unknown_route` (404) and `method_not_allowed` (405, with `Allow`).
 

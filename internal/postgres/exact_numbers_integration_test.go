@@ -43,6 +43,7 @@ const exactNumbersFixture = `
 // message is what a client receives for a change.
 type message struct {
 	Type      string         `json:"type"`
+	Code      string         `json:"code"`
 	ID        string         `json:"id"`
 	Event     string         `json:"event"`
 	Record    map[string]any `json:"record"`
@@ -85,7 +86,10 @@ func subscribedClient(t *testing.T, subscriptions ...string) (*pgxpool.Pool, fun
 		close(stopped)
 	}()
 	t.Cleanup(func() { cancel(); <-stopped })
-	waitForSlot(t, pool)
+	// The session subscribed before the stream started, so it is told to read its data again.
+	var started message
+	require.NoError(t, json.Unmarshal(<-session.Outbox(), &started))
+	require.Equal(t, "changes_missed", started.Code)
 
 	return pool, func(count int) []message {
 		t.Helper()
