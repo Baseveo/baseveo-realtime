@@ -100,10 +100,24 @@ func TestRefusalsSayWhichPartOfTheMessageIsWrong(t *testing.T) {
 			},
 		},
 		{
-			name: "filter with another operator", message: `{"type":"subscribe","id":"a","table":"notes","filter":"owner=gt.42"}`,
+			name: "filter with another operator", message: `{"type":"subscribe","id":"a","table":"notes","filter":"owner=like.42"}`,
 			expected: map[string]any{
 				"type": "error", "id": "a", "code": "invalid_filter", "reason": "unsupported_operator", "parameter": "filter",
-				"message": `operator "gt" is not supported: filters only compare with eq`, "expected": []any{"eq"},
+				"message": `operator "like" is not supported`, "expected": []any{"eq", "neq", "lt", "lte", "gt", "gte", "in"},
+			},
+		},
+		{
+			name: "filter of the wrong type", message: `{"type":"subscribe","id":"a","table":"notes","filter":42}`,
+			expected: map[string]any{
+				"type": "error", "code": "invalid_message", "reason": "invalid_field_type", "parameter": "filter",
+				"message": `field "filter" must be a string or a list of strings`,
+			},
+		},
+		{
+			name: "null in a list of filters", message: `{"type":"subscribe","id":"a","table":"notes","filter":["id=eq.1",null]}`,
+			expected: map[string]any{
+				"type": "error", "code": "invalid_message", "reason": "invalid_field_type", "parameter": "filter",
+				"message": `field "filter" must be a string or a list of strings`,
 			},
 		},
 		{

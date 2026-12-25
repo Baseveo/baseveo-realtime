@@ -16,7 +16,7 @@ Baseveo Go service: Postgres row changes pushed over WebSocket to authorized sub
 
 ## Structure
 
-- `internal/changes`: domain. `Session` (one connection: identity, subscriptions, send queue, detailed errors in the shared format), `Hub` (distributes a change to the sessions that can see it), `Catalog` and `TokenVerifier` interfaces. `credentials.go` ends the connections of server-rendered applications with their session
+- `internal/changes`: domain. `Session` (one connection: identity, subscriptions, send queue, detailed errors in the shared format), `Hub` (distributes a change to the sessions that can see it), `Catalog` and `TokenVerifier` interfaces. `filter.go` reads the filters of a subscription. `credentials.go` ends the connections of server-rendered applications with their session
 - `internal/postgres`: `Stream` (logical replication, temporary slot, reconnection), `decoder` (pgoutput messages into `changes.Change`, held until commit), `Catalog` (catalog, privileges, rereading the row with the subscriber's role through `callerrole`), publication migration, `Credentials` (whether the sessions of server-rendered applications are open, through auth's function)
 - `internal/socket`: WebSocket handshake, identity passed by the gateway, read and write loops
 - `internal/accesstoken`: verifying access tokens with the public keys (baseveo-go's `accesstoken` package), same rules as the gateway, plus expiry, and the audience of realtime tokens
@@ -26,7 +26,8 @@ Baseveo Go service: Postgres row changes pushed over WebSocket to authorized sub
 
 - An INSERT or an UPDATE is only sent after rereading the row with the subscriber's role (`callerrole.Run`): never from the stream's values, which ignore RLS. A refusal from Postgres means "invisible".
 - A delete only carries the primary key, and only to roles that have `SELECT` on the table. `old_record` only ever contains the key.
-- A delete filter outside the primary key only applies to a role that RLS does not restrict on the table (`Catalog.SeesAllRows`): for the others, it would act as an oracle on the old values of hidden rows.
+- A delete filter with any condition outside the primary key only applies to a role that RLS does not restrict on the table (`Catalog.SeesAllRows`): for the others, it would act as an oracle on the old values of hidden rows.
+- Filter values reach Postgres as parameters, and the SQL operator comes from a fixed table (`comparisons`): nothing a client wrote goes in a statement. `CheckFilter` runs as the caller, after the `SELECT` check.
 - A refused or expired token drops the connection back to the API key's role, never the other way around.
 - A connection signed in with a realtime token must stop with its session. Every message to it carries the confirmation it was sent under (`Outgoing`), and `MayDeliver` is asked right before each write. A check that fails or comes late counts as "not open".
 - Internal schemas (`auth`, `storage`, `realtime`, `baseveo`…) are never broadcast: the decoder ignores everything that is not in `DB_SCHEMA`.

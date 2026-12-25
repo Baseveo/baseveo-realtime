@@ -17,7 +17,7 @@ ALTER TABLE public.notes REPLICA IDENTITY FULL;
 
 A subscriber receives a change if their role has `SELECT` on the table and, for an INSERT or an UPDATE, if RLS lets them read the row. Policies see the subscriber as the REST API does: `baseveo.user_id()`, `baseveo.role()`, and `baseveo.user_metadata()`, `baseveo.app_metadata()`, `baseveo.jwt()`, `baseveo.aal()` and `baseveo.is_anonymous()` read from their token, until they send a new one. A deleted row can no longer be reread: a delete is sent, key only, to roles that have `SELECT` on the table.
 
-A filter on a delete compares the old value carried by the stream, which RLS does not protect. On a table where RLS is enabled, a role that does not bypass it (everything except `service_role`) therefore only receives a filtered delete if the filter is on the primary key: otherwise each message would tell it whether a row it cannot read had that value. A `DELETE` subscription filtered outside the key is refused in that case (`invalid_filter`); a `*` subscription filtered outside the key receives its INSERTs and UPDATEs, but not the deletes.
+A filter on a delete compares the old value carried by the stream, which RLS does not protect. On a table where RLS is enabled, a role that does not bypass it (everything except `service_role`) therefore only receives a filtered delete if every condition is on the primary key: otherwise each message would tell it whether a row it cannot read had that value. A `DELETE` subscription with a condition outside the key is refused in that case (`invalid_filter`); a `*` subscription with one receives its INSERTs and UPDATEs, but not the deletes.
 
 ## Public channels
 
@@ -62,7 +62,7 @@ Client to server:
 {"type": "ping", "ref": "7"}
 ```
 
-Subscription: `event` is `*` (default), `INSERT`, `UPDATE` or `DELETE`. `filter` only accepts `column=eq.value`, compared according to the column's type.
+Subscription: `event` is `*` (default), `INSERT`, `UPDATE` or `DELETE`. `filter` is optional: see "Filters".
 
 Channel: `topic` from 1 to 255 bytes; a public channel and a private channel with the same `topic` are distinct. `self` sends the sender's own broadcasts back to them. `presence_key` (optional, random otherwise) groups the presences of the same client across several connections. `payload` is a JSON object, `{}` by default; a presence is 4 KiB at most. A `broadcast`, `track` or `untrack` that carries a `ref` receives `ack {id, ref}`; an error on a channel message also carries its `ref`.
 
@@ -88,6 +88,28 @@ Server to client: `subscribed`, `unsubscribed`, `joined {id, presence_key}`, `le
 - Values have the same JSON form as in rest: `numeric` and `bigint` values, keys included, are strings with their exact digits (`"19.90"`, `"1"` for the `bigint` key above), as its ["Numbers"](https://github.com/Baseveo/baseveo-rest#numbers) section explains; `integer` and floats stay numbers. A `filter` on such a column still compares numbers: `amount=eq.150` matches `"150.00"`.
 - A client that is too slow (256 messages pending) is disconnected with code 1013.
 
+### Filters
+
+`filter` is one condition, `column=operator.value`, or a list of at most 10 that must all hold:
+
+```json
+{"type": "subscribe", "id": "1", "table": "orders", "filter": "amount=gt.100"}
+{"type": "subscribe", "id": "2", "table": "orders", "filter": ["amount=gte.100", "amount=lt.500", "status=in.(new,paid)"]}
+```
+
+| Operator | Keeps the rows whose column is |
+| --- | --- |
+| `eq`, `neq` | equal to the value, different from it |
+| `lt`, `lte`, `gt`, `gte` | less than the value, at most, greater, at least |
+| `in` | one of 1 to 100 values: `in.(1,2,3)`. As in rest, double quotes protect a value's commas, and between them `\"` is a quote and `\\` a backslash: `in.("a,b","say \"hi\"")` |
+
+- Postgres compares, as the column's type: numbers, dates, times, texts (in the column's collation), booleans, `uuid`, enums (in their own order), and any other type that has the operator. `json` has none: `unsupported_column_type`.
+- The value must be one the type accepts, or the subscription is refused (`invalid_filter_value`): `id=eq.abc` on an integer.
+- A `NULL` column matches no filter, not even `neq`. An empty string is a value like any other: `title=eq.` keeps empty titles, not `NULL` ones.
+- An INSERT or an UPDATE is compared with the row as the subscriber reads it at send time. When an update makes a row stop matching, nothing is sent.
+- Deletes follow the rule of "Making a table realtime": under RLS, every condition must be on the primary key.
+- Subscriptions of the same user with the same `filter` share one query per change; each different one adds a query.
+
 ### Pages of server-rendered applications
 
 The page of a server-rendered application has no access token. Its application asks auth for a realtime token (`POST /auth/v1/realtime-token`), valid for 5 minutes, and the page sends it in the same `auth` message. The guide is [Server rendering](https://baseveo.com/docs/guides/server-rendering/). Unlike an access token, it stops with the session it was made for:
@@ -111,7 +133,7 @@ Errors follow the format shared by the Baseveo services (`{"error", "message"}` 
 | `invalid_message` | `invalid_json`, `unknown_type`, `unknown_field`, `invalid_field_type`, `invalid_id`, `invalid_event`, `missing_table`, `invalid_topic`, `invalid_presence_key`, `invalid_payload`, `payload_too_large` |
 | `not_found` | `unknown_table`, `unknown_subscription`, `unknown_channel` |
 | `table_not_published`, `no_primary_key` | only for a role that has `SELECT`: the others receive `permission_denied` |
-| `invalid_filter` | `invalid_filter_syntax`, `unsupported_operator`, `unknown_column` (the table's columns in `expected`, only for a role that has `SELECT`), `delete_filter_outside_key` (primary key in `expected`) |
+| `invalid_filter` | `invalid_filter_syntax`, `unsupported_operator` (operators in `expected`), `malformed_list`, `too_many_conditions`, `too_many_values`, `invalid_filter_value`, `unsupported_column_type`, `unknown_column` (the table's columns in `expected`, only for a role that has `SELECT`), `delete_filter_outside_key` (primary key in `expected`) |
 | `permission_denied` | `insufficient_privilege`, `public_channels_disabled`, `channel_access_denied`, `channel_access_revoked` (the channel is closed), `broadcast_not_allowed`, `presence_not_allowed` |
 | `duplicate_id`, `too_many_subscriptions`, `rate_limited` | |
 | `internal_error` | on a private channel: unreadable policies; the channel is not opened, or closed if it was |

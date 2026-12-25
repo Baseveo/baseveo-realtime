@@ -132,7 +132,7 @@ type clientMessage struct {
 	ID          string          `json:"id"`
 	Table       string          `json:"table"`
 	Event       string          `json:"event"`
-	Filter      string          `json:"filter"`
+	Filter      filterList      `json:"filter"`
 	AccessToken *string         `json:"access_token"`
 	Ref         string          `json:"ref"`
 	Topic       string          `json:"topic"`
@@ -225,8 +225,11 @@ func decodingError(raw []byte, err error) replyMessage {
 		return invalidJSON
 	case errors.As(err, &typeError) && typeError.Field != "":
 		expected := "a string"
-		if typeError.Type.Kind() == reflect.Bool {
+		switch {
+		case typeError.Type.Kind() == reflect.Bool:
 			expected = "a boolean"
+		case typeError.Type == reflect.TypeFor[filterList]():
+			expected = "a string or a list of strings"
 		}
 		return replyMessage{
 			Type: "error", Code: "invalid_message", Reason: "invalid_field_type", Parameter: typeError.Field,
@@ -301,13 +304,11 @@ func (session *Session) validate(ctx context.Context, message clientMessage) (Su
 	if message.Table == "" {
 		return Subscription{}, &refusalError{code: "invalid_message", reason: "missing_table", parameter: "table", message: "table is required"}
 	}
-	if message.Filter != "" {
-		filter, err := parseFilter(message.Filter)
-		if err != nil {
-			return Subscription{}, err
-		}
-		subscription.Filter = &filter
+	filters, err := parseFilters(message.Filter)
+	if err != nil {
+		return Subscription{}, err
 	}
+	subscription.Filters, subscription.filterKey = filters, message.Filter.key()
 
 	table, err := session.options.Catalog.Describe(ctx, message.Table)
 	if errors.Is(err, ErrTableNotFound) {
@@ -340,18 +341,14 @@ func (session *Session) validate(ctx context.Context, message clientMessage) (Su
 			code: "no_primary_key", parameter: "table", message: fmt.Sprintf("table %q needs a primary key to identify the changed rows", message.Table),
 		}
 	}
-	if subscription.Filter != nil {
-		if _, known := table.Columns[subscription.Filter.Column]; !known {
-			return Subscription{}, &refusalError{
-				code: "invalid_filter", reason: "unknown_column", parameter: "filter",
-				message:  fmt.Sprintf("table %q has no column %q", message.Table, subscription.Filter.Column),
-				expected: slices.Sorted(maps.Keys(table.Columns)),
-			}
+	for _, filter := range filters {
+		if err := session.checkFilter(ctx, caller, table, filter); err != nil {
+			return Subscription{}, err
 		}
 	}
 	// Delivery checks this again for every delete, since the caller can change; refusing here
 	// tells the client at once that such a subscription would receive nothing.
-	if subscription.Event == Delete && filtersOutsideKey(table, subscription.Filter) {
+	if subscription.Event == Delete && filtersOutsideKey(table, filters) {
 		seesAllRows, err := session.options.Catalog.SeesAllRows(ctx, caller.Role, message.Table)
 		if err != nil {
 			return Subscription{}, err
@@ -367,22 +364,20 @@ func (session *Session) validate(ctx context.Context, message clientMessage) (Su
 	return subscription, nil
 }
 
-// parseFilter reads "column=eq.value", the only filter supported so far.
-func parseFilter(value string) (Filter, error) {
-	column, expression, found := strings.Cut(value, "=")
-	operator, argument, hasOperator := strings.Cut(expression, ".")
-	if !found || column == "" || !hasOperator {
-		return Filter{}, &refusalError{
-			code: "invalid_filter", reason: "invalid_filter_syntax", parameter: "filter", message: "filter must look like column=eq.value",
-		}
+// checkFilter refuses a filter that could never match, which the client would take for silence.
+func (session *Session) checkFilter(ctx context.Context, caller callerrole.Caller, table TableInfo, filter Filter) error {
+	columnType, known := table.Columns[filter.Column]
+	if !known {
+		return invalidFilter("unknown_column", fmt.Sprintf("table %q has no column %q", table.Name, filter.Column), slices.Sorted(maps.Keys(table.Columns))...)
 	}
-	if operator != "eq" {
-		return Filter{}, &refusalError{
-			code: "invalid_filter", reason: "unsupported_operator", parameter: "filter",
-			message: fmt.Sprintf("operator %q is not supported: filters only compare with eq", operator), expected: []string{"eq"},
-		}
+	err := session.options.Catalog.CheckFilter(ctx, caller, table, filter)
+	switch {
+	case errors.Is(err, ErrFilterValue):
+		return invalidFilter("invalid_filter_value", fmt.Sprintf("the %s filter on %q has a value that is not a valid %s", filter.Operator, filter.Column, columnType))
+	case errors.Is(err, ErrFilterType):
+		return invalidFilter("unsupported_column_type", fmt.Sprintf("column %q of type %s cannot be compared with %s", filter.Column, columnType, filter.Operator))
 	}
-	return Filter{Column: column, Value: argument}, nil
+	return err
 }
 
 func (session *Session) unsubscribe(id string) {

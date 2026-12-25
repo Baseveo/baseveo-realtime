@@ -47,13 +47,17 @@ type target struct {
 	under *confirmation
 }
 
-// audience is the subscribers who see the same thing: same identity and same filter, so one
-// query answers for all of them.
+// audience identifies the subscribers who see the same thing: same identity and same filters,
+// so one query answers for all of them.
 type audience struct {
-	caller callerrole.Caller
-	filter Filter
-	// filtered tells an empty filter apart from no filter.
-	filtered bool
+	caller    callerrole.Caller
+	filterKey string
+}
+
+// members are the subscribers of an audience and the filters they share.
+type members struct {
+	filters []Filter
+	targets []target
 }
 
 type changeMessage struct {
@@ -97,15 +101,15 @@ func (hub *Hub) Dispatch(ctx context.Context, change Change) {
 		}
 	}
 
-	for group, targets := range audiences {
+	for group, members := range audiences {
 		var (
 			record  json.RawMessage
 			visible bool
 		)
 		if change.Event == Delete {
-			visible, err = hub.mayKnowDeleted(ctx, table, change, group)
+			visible, err = hub.mayKnowDeleted(ctx, table, change, group.caller, members.filters)
 		} else {
-			record, visible, err = hub.catalog.Row(ctx, group.caller, table, key, group.filterOrNil())
+			record, visible, err = hub.catalog.Row(ctx, group.caller, table, key, members.filters)
 		}
 		if err != nil {
 			hub.logger.ErrorContext(ctx, "check change visibility", "table", change.Table, "role", group.caller.Role, "error", err)
@@ -114,15 +118,15 @@ func (hub *Hub) Dispatch(ctx context.Context, change Change) {
 		if !visible {
 			continue
 		}
-		for _, target := range targets {
+		for _, target := range members.targets {
 			target.session.queue(Outgoing{Data: encodeChange(target.subscriptionID, change, record, oldRecord), under: target.under})
 		}
 	}
 }
 
-// audiences groups the subscriptions that want change by who they act for and their filter.
-func (hub *Hub) audiences(change Change) map[audience][]target {
-	audiences := map[audience][]target{}
+// audiences groups the subscriptions that want change by who they act for and their filters.
+func (hub *Hub) audiences(change Change) map[audience]*members {
+	audiences := map[audience]*members{}
 	for _, session := range hub.openSessions() {
 		subscriptions := session.matching(change)
 		if len(subscriptions) == 0 {
@@ -130,47 +134,36 @@ func (hub *Hub) audiences(change Change) map[audience][]target {
 		}
 		caller, under := session.confirmedCaller()
 		for _, subscription := range subscriptions {
-			group := audience{caller: caller}
-			if subscription.Filter != nil {
-				group.filter, group.filtered = *subscription.Filter, true
+			group := audience{caller: caller, filterKey: subscription.filterKey}
+			if audiences[group] == nil {
+				audiences[group] = &members{filters: subscription.Filters}
 			}
-			audiences[group] = append(audiences[group], target{session: session, subscriptionID: subscription.ID, under: under})
+			audiences[group].targets = append(audiences[group].targets, target{session: session, subscriptionID: subscription.ID, under: under})
 		}
 	}
 	return audiences
 }
 
-func (group audience) filterOrNil() *Filter {
-	if !group.filtered {
-		return nil
-	}
-	return &group.filter
-}
-
-// mayKnowDeleted reports whether the audience is told about a delete. A filter is checked
-// against the old value when the stream carries it (REPLICA IDENTITY FULL, or a key column);
-// without it, the delete cannot be shown to match, so it is not sent. A filter outside the key
+// mayKnowDeleted reports whether caller is told about a delete. Filters are checked against
+// the old values the stream carries (REPLICA IDENTITY FULL, or key columns); without them, the
+// delete cannot be shown to match, so it is not sent. A filter outside the key
 // is only checked for a role that row level security hides no row from: for others, a match
 // would reveal the old value of a row they may not read.
-func (hub *Hub) mayKnowDeleted(ctx context.Context, table TableInfo, change Change, group audience) (bool, error) {
-	mayRead, err := hub.catalog.MayRead(ctx, group.caller.Role, table.Name)
+func (hub *Hub) mayKnowDeleted(ctx context.Context, table TableInfo, change Change, caller callerrole.Caller, filters []Filter) (bool, error) {
+	mayRead, err := hub.catalog.MayRead(ctx, caller.Role, table.Name)
 	if err != nil || !mayRead {
 		return false, err
 	}
-	if !group.filtered {
+	if len(filters) == 0 {
 		return true, nil
 	}
-	if filtersOutsideKey(table, &group.filter) {
-		seesAllRows, err := hub.catalog.SeesAllRows(ctx, group.caller.Role, table.Name)
+	if filtersOutsideKey(table, filters) {
+		seesAllRows, err := hub.catalog.SeesAllRows(ctx, caller.Role, table.Name)
 		if err != nil || !seesAllRows {
 			return false, err
 		}
 	}
-	oldValue, known := change.Old[group.filter.Column]
-	if !known {
-		return false, nil
-	}
-	return hub.catalog.Matches(ctx, table, group.filter, oldValue)
+	return hub.catalog.Matches(ctx, table, filters, change.Old)
 }
 
 func encodeChange(subscriptionID string, change Change, record, oldRecord json.RawMessage) []byte {

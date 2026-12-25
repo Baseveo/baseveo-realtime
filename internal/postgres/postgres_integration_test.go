@@ -35,7 +35,7 @@ var (
 // setUp migrates the disposable database named by BASEVEO_REALTIME_TEST_DATABASE_URL, which
 // needs wal_level=logical, with a published notes table where each user sees their own notes
 // and an unpublished drafts table.
-func setUp(t *testing.T) (string, *pgxpool.Pool, *postgres.Catalog) {
+func setUp(t testing.TB) (string, *pgxpool.Pool, *postgres.Catalog) {
 	t.Helper()
 	url := os.Getenv("BASEVEO_REALTIME_TEST_DATABASE_URL")
 	if url == "" {
@@ -79,7 +79,7 @@ const (
 
 // loginPool connects as a login role that can reach nothing but the three request roles, as
 // the service's request pool does in production, after creating it with the superuser pool.
-func loginPool(t *testing.T, superuserPool *pgxpool.Pool) *pgxpool.Pool {
+func loginPool(t testing.TB, superuserPool *pgxpool.Pool) *pgxpool.Pool {
 	t.Helper()
 	_, err := superuserPool.Exec(t.Context(), `
 		DO $$
@@ -111,6 +111,7 @@ func TestDescribeReadsColumnsKeyAndPublication(t *testing.T) {
 	assert.Equal(t, changes.TableInfo{
 		Name:       "notes",
 		Columns:    map[string]string{"title": "text", "id": "bigint", "owner": "uuid", "score": "numeric"},
+		Collations: map[string]string{},
 		ExactTypes: map[string]string{"id": "bigint", "score": "numeric"},
 		Key:        []string{"id"},
 		Published:  true,
@@ -178,19 +179,23 @@ func TestSeesAllRowsFollowsRowLevelSecurity(t *testing.T) {
 	}
 }
 
+func equal(column, value string) changes.Filter {
+	return changes.Filter{Column: column, Operator: changes.Equal, Values: []string{value}}
+}
+
 func TestRowFollowsRowLevelSecurityAndTheFilter(t *testing.T) {
 	tests := []struct {
 		name        string
 		caller      callerrole.Caller
-		filter      *changes.Filter
+		filters     []changes.Filter
 		wantVisible bool
 	}{
 		{name: "owner", caller: alice, wantVisible: true},
 		{name: "other user", caller: bob, wantVisible: false},
 		{name: "role without select", caller: callerrole.Caller{Role: callerrole.Anonymous}, wantVisible: false},
-		{name: "matching filter", caller: alice, filter: &changes.Filter{Column: "title", Value: "hello"}, wantVisible: true},
-		{name: "other filter value", caller: alice, filter: &changes.Filter{Column: "title", Value: "bye"}, wantVisible: false},
-		{name: "filter value the type rejects", caller: alice, filter: &changes.Filter{Column: "owner", Value: "not-a-uuid"}, wantVisible: false},
+		{name: "matching filter", caller: alice, filters: []changes.Filter{equal("title", "hello")}, wantVisible: true},
+		{name: "other filter value", caller: alice, filters: []changes.Filter{equal("title", "bye")}, wantVisible: false},
+		{name: "filter value the type rejects", caller: alice, filters: []changes.Filter{equal("owner", "not-a-uuid")}, wantVisible: false},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -198,7 +203,7 @@ func TestRowFollowsRowLevelSecurityAndTheFilter(t *testing.T) {
 			table, err := catalog.Describe(t.Context(), "notes")
 			require.NoError(t, err)
 
-			_, visible, err := catalog.Row(t.Context(), test.caller, table, key1, test.filter)
+			_, visible, err := catalog.Row(t.Context(), test.caller, table, key1, test.filters)
 
 			require.NoError(t, err)
 			assert.Equal(t, test.wantVisible, visible)
@@ -272,7 +277,7 @@ func TestMatchesComparesAsTheColumnType(t *testing.T) {
 			table, err := catalog.Describe(t.Context(), "notes")
 			require.NoError(t, err)
 
-			matches, err := catalog.Matches(t.Context(), table, changes.Filter{Column: "score", Value: "1.5"}, test.value)
+			matches, err := catalog.Matches(t.Context(), table, []changes.Filter{equal("score", "1.5")}, map[string]string{"score": test.value})
 
 			require.NoError(t, err)
 			assert.Equal(t, test.want, matches)
