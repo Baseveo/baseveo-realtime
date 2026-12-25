@@ -13,4 +13,4 @@ concurrency:
 
 jobs:
   e2e:
-    uses: Baseveo/.github/.github/workflows/reusable-e2e.yml@215299eb24649798f77dfe10f6334c0901735409 # main, 2026-12-25
+    uses: Baseveo/.github/.github/workflows/reusable-e2e.yml@796822c46fc6e181b1da19488f64076c9b01930c # main, 2026-12-25
