@@ -35,23 +35,23 @@ type reader struct {
 
 func (reader *reader) Dispatch(ctx context.Context, change changes.Change) {
 	id, err := strconv.Atoi(change.New["id"])
-	if reader.succeeds(err) {
+	if reader.succeeds(ctx, err) {
 		reader.learn(ctx, id)
 	}
 }
 
 func (reader *reader) Missed(ctx context.Context) {
 	rows, err := reader.pool.Query(ctx, "SELECT id FROM realtime_tests.notes")
-	if !reader.succeeds(err) {
+	if !reader.succeeds(ctx, err) {
 		return
 	}
 	var ids []int
 	for rows.Next() {
 		var id int
-		reader.succeeds(rows.Scan(&id))
+		reader.succeeds(ctx, rows.Scan(&id))
 		ids = append(ids, id)
 	}
-	reader.succeeds(rows.Err())
+	reader.succeeds(ctx, rows.Err())
 	for _, id := range ids {
 		reader.learn(ctx, id)
 	}
@@ -65,12 +65,12 @@ func (reader *reader) Missed(ctx context.Context) {
 // learn records the note for each user allowed to read it.
 func (reader *reader) learn(ctx context.Context, id int) {
 	table, err := reader.catalog.Describe(ctx, "notes")
-	if !reader.succeeds(err) {
+	if !reader.succeeds(ctx, err) {
 		return
 	}
 	for _, caller := range []callerrole.Caller{alice, bob} {
 		_, visible, err := reader.catalog.Row(ctx, caller, table, []changes.Column{{Name: "id", Value: strconv.Itoa(id)}}, nil)
-		reader.succeeds(err)
+		reader.succeeds(ctx, err)
 		if visible {
 			reader.mutex.Lock()
 			reader.known[caller.UserID][id] = true
@@ -79,9 +79,10 @@ func (reader *reader) learn(ctx context.Context, id int) {
 	}
 }
 
-// succeeds reports a failure without stopping the test: it runs outside the test's goroutine.
-func (reader *reader) succeeds(err error) bool {
-	if err != nil {
+// succeeds reports a failure without stopping the test: it runs outside the test's goroutine. The
+// end of the test interrupts a read under way, which is not a failure.
+func (reader *reader) succeeds(ctx context.Context, err error) bool {
+	if err != nil && ctx.Err() == nil {
 		reader.t.Errorf("read the notes: %v", err)
 	}
 	return err == nil
