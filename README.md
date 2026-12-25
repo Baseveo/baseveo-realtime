@@ -90,7 +90,7 @@ Server to client: `subscribed`, `unsubscribed`, `joined {id, presence_key}`, `le
 
 ### Pages of server-rendered applications
 
-The page of a server-rendered application has no access token. Its application asks auth for a realtime token (`POST /auth/v1/realtime-token`), valid for 5 minutes, and the page sends it in the same `auth` message. The whole design is in [ssr-sessions.md](https://github.com/Baseveo/baseveo-docs/blob/main/ssr-sessions.md). Unlike an access token, it stops with the session it was made for:
+The page of a server-rendered application has no access token. Its application asks auth for a realtime token (`POST /auth/v1/realtime-token`), valid for 5 minutes, and the page sends it in the same `auth` message. The guide is [Server rendering](https://baseveo.com/docs/guides/server-rendering/). Unlike an access token, it stops with the session it was made for:
 
 - The service checks that the session's credential is still open when the token arrives, then checks those of all pages together every 2 seconds, with a 2-second limit.
 - After a sign-out, a ban, a deletion, a password change or a second factor, the connection is closed with code **4001**. The page asks its application for a new token, then connects again.
