@@ -43,6 +43,8 @@ func (hub *Hub) Remove(session *Session) {
 type target struct {
 	session        *Session
 	subscriptionID string
+	// under is what the caller's rights depended on when they were read.
+	under *confirmation
 }
 
 // audience is the subscribers who see the same thing: same identity and same filter, so one
@@ -113,33 +115,26 @@ func (hub *Hub) Dispatch(ctx context.Context, change Change) {
 			continue
 		}
 		for _, target := range targets {
-			target.session.Send(encodeChange(target.subscriptionID, change, record, oldRecord))
+			target.session.queue(Outgoing{Data: encodeChange(target.subscriptionID, change, record, oldRecord), under: target.under})
 		}
 	}
 }
 
 // audiences groups the subscriptions that want change by who they act for and their filter.
 func (hub *Hub) audiences(change Change) map[audience][]target {
-	hub.mutex.Lock()
-	sessions := make([]*Session, 0, len(hub.sessions))
-	for session := range hub.sessions {
-		sessions = append(sessions, session)
-	}
-	hub.mutex.Unlock()
-
 	audiences := map[audience][]target{}
-	for _, session := range sessions {
+	for _, session := range hub.openSessions() {
 		subscriptions := session.matching(change)
 		if len(subscriptions) == 0 {
 			continue
 		}
-		caller := session.Caller()
+		caller, under := session.confirmedCaller()
 		for _, subscription := range subscriptions {
 			group := audience{caller: caller}
 			if subscription.Filter != nil {
 				group.filter, group.filtered = *subscription.Filter, true
 			}
-			audiences[group] = append(audiences[group], target{session: session, subscriptionID: subscription.ID})
+			audiences[group] = append(audiences[group], target{session: session, subscriptionID: subscription.ID, under: under})
 		}
 	}
 	return audiences
@@ -206,14 +201,21 @@ func nullIfEmpty(raw json.RawMessage) json.RawMessage {
 // Missed tells every session that changes may have been lost, so clients read their data again
 // instead of trusting a stream with a hole in it.
 func (hub *Hub) Missed(_ context.Context) {
+	for _, session := range hub.openSessions() {
+		session.reply(missedMessage())
+	}
+}
+
+func missedMessage() replyMessage {
+	return replyMessage{Type: "error", Code: "changes_missed", Message: "changes may have been lost; read the data again"}
+}
+
+func (hub *Hub) openSessions() []*Session {
 	hub.mutex.Lock()
+	defer hub.mutex.Unlock()
 	sessions := make([]*Session, 0, len(hub.sessions))
 	for session := range hub.sessions {
 		sessions = append(sessions, session)
 	}
-	hub.mutex.Unlock()
-
-	for _, session := range sessions {
-		session.reply(replyMessage{Type: "error", Code: "changes_missed", Message: "changes may have been lost; read the data again"})
-	}
+	return sessions
 }

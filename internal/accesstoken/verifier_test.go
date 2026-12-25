@@ -185,3 +185,47 @@ func TestVerifyRejectsUnsignedTokens(t *testing.T) {
 
 	require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
 }
+
+const pageID = "0199f3c0-8f0a-7c3e-9d5b-3a1f0c2b4d6e"
+
+func realtimeClaims() jwt.MapClaims {
+	claims := validClaims()
+	claims["aud"] = accesstoken.RealtimeAudience
+	claims["credential_id"] = pageID
+	return claims
+}
+
+func TestVerifyReturnsTheCredentialOfARealtimeToken(t *testing.T) {
+	key := signingKey(t, 1)
+
+	user, err := newVerifier(t, key).Verify(sign(t, realtimeClaims(), key))
+
+	require.NoError(t, err)
+	assert.Equal(t, "user-1", user.UserID)
+	assert.Equal(t, pageID, user.CredentialID)
+}
+
+func TestVerifyRejectsARealtimeTokenThatNothingCouldEnd(t *testing.T) {
+	key := signingKey(t, 1)
+	for name, value := range map[string]any{"none": nil, "empty": "", "not a UUID": "credential", "capitals": "0199F3C0-8F0A-7C3E-9D5B-3A1F0C2B4D6E"} {
+		t.Run(name, func(t *testing.T) {
+			claims := realtimeClaims()
+			claims["credential_id"] = value
+
+			_, err := newVerifier(t, key).Verify(sign(t, claims, key))
+
+			require.ErrorIs(t, err, accesstoken.ErrInvalidToken)
+		})
+	}
+}
+
+func TestNewVerifierNeedsDistinctKeys(t *testing.T) {
+	key := signingKey(t, 1).Public()
+	for name, keys := range map[string][]*basetoken.PublicKey{"none": nil, "twice the same": {key, key}} {
+		t.Run(name, func(t *testing.T) {
+			_, err := accesstoken.NewVerifier(keys, issuer, time.Now)
+
+			assert.Error(t, err)
+		})
+	}
+}

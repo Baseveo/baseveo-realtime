@@ -29,6 +29,8 @@ type fakeCatalog struct {
 	// oldValueMatches is what a filter on an old value gives.
 	oldValueMatches bool
 	failRow         bool
+	// duringRow runs while a row is read.
+	duringRow func()
 
 	mutex    sync.Mutex
 	rowCalls int
@@ -59,6 +61,9 @@ func (catalog *fakeCatalog) Row(_ context.Context, caller callerrole.Caller, _ T
 	catalog.mutex.Lock()
 	catalog.rowCalls++
 	catalog.mutex.Unlock()
+	if catalog.duringRow != nil {
+		catalog.duringRow()
+	}
 	if catalog.failRow {
 		return nil, false, errFakeDatabase
 	}
@@ -157,6 +162,7 @@ type sessionSetup struct {
 	baseline         callerrole.Caller
 	user             *SignedIn
 	tokens           fakeTokens
+	credentials      CredentialChecker
 	outbox           int
 	registry         *channels.Registry
 	authorizer       *fakeAuthorizer
@@ -203,6 +209,7 @@ func newTestSession(setup sessionSetup) *Session {
 		User:                 setup.user,
 		Catalog:              setup.catalog,
 		Tokens:               setup.tokens,
+		Credentials:          setup.credentials,
 		Now:                  setup.clock.now,
 		MaxSubscriptions:     2,
 		OutboxSize:           setup.outbox,
@@ -219,13 +226,17 @@ func drain(session *Session) []map[string]any {
 	for {
 		select {
 		case raw := <-session.Outbox():
-			var message map[string]any
-			if err := json.Unmarshal(raw, &message); err != nil {
-				panic(err)
-			}
-			messages = append(messages, message)
+			messages = append(messages, decoded(raw))
 		default:
 			return messages
 		}
 	}
+}
+
+func decoded(raw Outgoing) map[string]any {
+	var message map[string]any
+	if err := json.Unmarshal(raw.Data, &message); err != nil {
+		panic(err)
+	}
+	return message
 }
