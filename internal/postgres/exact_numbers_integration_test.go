@@ -75,7 +75,7 @@ func subscribedClient(t *testing.T, subscriptions ...string) (*pgxpool.Pool, fun
 	for _, subscription := range subscriptions {
 		session.Handle(t.Context(), []byte(subscription))
 		var reply message
-		require.NoError(t, json.Unmarshal(<-session.Outbox(), &reply))
+		require.NoError(t, json.Unmarshal((<-session.Outbox()).Data, &reply))
 		require.Equal(t, "subscribed", reply.Type, subscription)
 	}
 
@@ -88,7 +88,7 @@ func subscribedClient(t *testing.T, subscriptions ...string) (*pgxpool.Pool, fun
 	t.Cleanup(func() { cancel(); <-stopped })
 	// The session subscribed before the stream started, so it is told to read its data again.
 	var started message
-	require.NoError(t, json.Unmarshal(<-session.Outbox(), &started))
+	require.NoError(t, json.Unmarshal((<-session.Outbox()).Data, &started))
 	require.Equal(t, "changes_missed", started.Code)
 
 	return pool, func(count int) []message {
@@ -98,7 +98,7 @@ func subscribedClient(t *testing.T, subscriptions ...string) (*pgxpool.Pool, fun
 			select {
 			case raw := <-session.Outbox():
 				var decoded message
-				require.NoError(t, json.Unmarshal(raw, &decoded))
+				require.NoError(t, json.Unmarshal(raw.Data, &decoded))
 				received = append(received, decoded)
 			case <-time.After(10 * time.Second):
 				require.FailNow(t, "missing messages", "received %d of %d: %v", len(received), count, received)

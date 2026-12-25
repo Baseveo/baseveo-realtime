@@ -85,9 +85,16 @@ func run() error {
 		return fmt.Errorf("DATABASE_URL: %w", err)
 	}
 
+	credentials, err := postgres.NewCredentials(signalContext, settings.OwnerDatabaseURL)
+	if err != nil {
+		return fmt.Errorf("OWNER_DATABASE_URL: %w", err)
+	}
+	defer credentials.Close()
+
 	logger := slog.Default()
 	catalog := postgres.NewCatalog(requestPool, ownerPool, settings.Schema, settings.StatementTimeout)
 	hub := changes.NewHub(catalog, logger)
+	go changes.NewCredentialWatch(hub, credentials, time.Now, logger).Run(signalContext)
 	stream := postgres.NewStream(settings.OwnerDatabaseURL, settings.Schema, logger)
 	streamStopped := make(chan struct{})
 	go func() {
@@ -119,6 +126,7 @@ func run() error {
 		Hub:                  hub,
 		Catalog:              catalog,
 		Tokens:               tokens,
+		Credentials:          credentials,
 		Now:                  time.Now,
 		MaxSubscriptions:     settings.MaxSubscriptions,
 		Logger:               logger,

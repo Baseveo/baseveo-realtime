@@ -16,10 +16,10 @@ Baseveo Go service: Postgres row changes pushed over WebSocket to authorized sub
 
 ## Structure
 
-- `internal/changes`: domain. `Session` (one connection: identity, subscriptions, send queue, detailed errors in the shared format), `Hub` (distributes a change to the sessions that can see it), `Catalog` and `TokenVerifier` interfaces
-- `internal/postgres`: `Stream` (logical replication, temporary slot, reconnection), `decoder` (pgoutput messages into `changes.Change`, held until commit), `Catalog` (catalog, privileges, rereading the row with the subscriber's role through `callerrole`), publication migration
+- `internal/changes`: domain. `Session` (one connection: identity, subscriptions, send queue, detailed errors in the shared format), `Hub` (distributes a change to the sessions that can see it), `Catalog` and `TokenVerifier` interfaces. `credentials.go` ends the connections of server-rendered applications with their session
+- `internal/postgres`: `Stream` (logical replication, temporary slot, reconnection), `decoder` (pgoutput messages into `changes.Change`, held until commit), `Catalog` (catalog, privileges, rereading the row with the subscriber's role through `callerrole`), publication migration, `Credentials` (whether the sessions of server-rendered applications are open, through auth's function)
 - `internal/socket`: WebSocket handshake, identity passed by the gateway, read and write loops
-- `internal/accesstoken`: verifying access tokens with the public keys (baseveo-go's `accesstoken` package), same rules as the gateway, plus expiry
+- `internal/accesstoken`: verifying access tokens with the public keys (baseveo-go's `accesstoken` package), same rules as the gateway, plus expiry, and the audience of realtime tokens
 - `internal/config`: environment variables
 
 ## Security rules not to break
@@ -28,6 +28,7 @@ Baseveo Go service: Postgres row changes pushed over WebSocket to authorized sub
 - A delete only carries the primary key, and only to roles that have `SELECT` on the table. `old_record` only ever contains the key.
 - A delete filter outside the primary key only applies to a role that RLS does not restrict on the table (`Catalog.SeesAllRows`): for the others, it would act as an oracle on the old values of hidden rows.
 - A refused or expired token drops the connection back to the API key's role, never the other way around.
+- A connection signed in with a realtime token must stop with its session. Every message to it carries the confirmation it was sent under (`Outgoing`), and `MayDeliver` is asked right before each write. A check that fails or comes late counts as "not open".
 - Internal schemas (`auth`, `storage`, `realtime`, `baseveo`…) are never broadcast: the decoder ignores everything that is not in `DB_SCHEMA`.
 - A slow client is disconnected rather than slowing down the others.
 - A table's columns are only listed in an error (`unknown_column`) after the `SELECT` check: a role without read privilege does not learn the table's schema.

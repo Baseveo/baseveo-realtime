@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -39,6 +40,9 @@ type SignedIn struct {
 	AppMetadata  string
 	// Claims are every claim of the token in compact JSON.
 	Claims string
+	// CredentialID is the credential a realtime token was made for, in lowercase. It is empty for
+	// an access token, which nothing ends before it expires.
+	CredentialID string
 }
 
 // SessionOptions configure a Session.
@@ -46,9 +50,11 @@ type SessionOptions struct {
 	// Baseline is the role of the connection's API key, which applies when no user is signed in.
 	Baseline callerrole.Caller
 	// User is the user the connection opened with, if any.
-	User             *SignedIn
-	Catalog          Catalog
-	Tokens           TokenVerifier
+	User    *SignedIn
+	Catalog Catalog
+	Tokens  TokenVerifier
+	// Credentials checks those of realtime tokens; without it, such tokens are refused.
+	Credentials      CredentialChecker
 	Now              func() time.Time
 	MaxSubscriptions int
 	// OutboxSize bounds the messages waiting to be written; a client that falls this far
@@ -69,8 +75,11 @@ type SessionOptions struct {
 type Session struct {
 	options SessionOptions
 
-	mutex         sync.Mutex
-	user          *SignedIn
+	mutex sync.Mutex
+	user  *SignedIn
+	// confirmation is that of user, nil when user has no credential. It is only written with mutex
+	// held, and read without it: messages are also sent while mutex is held.
+	confirmation  atomic.Pointer[confirmation]
 	subscriptions map[string]Subscription
 	memberships   map[string]*channels.Membership
 	// identity counts the changes of the caller, so that channel rights are read again after one.
@@ -83,25 +92,32 @@ type Session struct {
 	refreshMutex   sync.Mutex
 	rightsIdentity int
 
-	outbox    chan []byte
+	outbox    chan Outgoing
 	overflow  chan struct{}
 	closeOnce sync.Once
+
+	// ended is cancelled by end, with the reason as its cause; only the first one counts.
+	ended context.Context
+	end   context.CancelCauseFunc
 }
 
 // NewSession returns a session for a newly opened connection.
 func NewSession(options SessionOptions) *Session {
+	ended, end := context.WithCancelCause(context.Background())
 	return &Session{
 		options:       options,
 		user:          options.User,
 		subscriptions: map[string]Subscription{},
 		memberships:   map[string]*channels.Membership{},
-		outbox:        make(chan []byte, options.OutboxSize),
+		outbox:        make(chan Outgoing, options.OutboxSize),
 		overflow:      make(chan struct{}),
+		ended:         ended,
+		end:           end,
 	}
 }
 
-// Outbox delivers the messages to write to the client, in order.
-func (session *Session) Outbox() <-chan []byte { return session.outbox }
+// Outbox delivers the messages to write to the client, in order, each if MayDeliver allows it.
+func (session *Session) Outbox() <-chan Outgoing { return session.outbox }
 
 // Overflowed is closed when the client fell too far behind and must be disconnected.
 func (session *Session) Overflowed() <-chan struct{} { return session.overflow }
@@ -150,6 +166,9 @@ var events = []string{string(AnyEvent), string(Insert), string(Update), string(D
 
 // Handle processes one message from the client and queues the reply.
 func (session *Session) Handle(ctx context.Context, raw []byte) {
+	if session.EndReason() != nil {
+		return
+	}
 	if !session.allowMessage() {
 		session.reply(replyMessage{
 			Type: "error", Code: "rate_limited",
@@ -181,7 +200,7 @@ func (session *Session) Handle(ctx context.Context, raw []byte) {
 	case "untrack":
 		session.untrack(message)
 	case "auth":
-		session.authenticate(message.AccessToken)
+		session.authenticate(ctx, message.AccessToken)
 		session.Refresh(ctx)
 	case "ping":
 		session.reply(replyMessage{Type: "pong", Ref: message.Ref})
@@ -380,49 +399,87 @@ func (session *Session) unsubscribe(id string) {
 	session.reply(replyMessage{Type: "unsubscribed", ID: id})
 }
 
-// authenticate signs a user in with an access token, or out with an empty one. A refused token
-// signs the user out too, so a client never keeps rights it can no longer prove.
-func (session *Session) authenticate(token *string) {
-	session.mutex.Lock()
-	defer session.mutex.Unlock()
-	session.identity++
+// authenticate signs a user in with an access token or a realtime token, or out with an empty
+// one. A refused token signs the user out too, so a client never keeps rights it can no longer
+// prove.
+func (session *Session) authenticate(ctx context.Context, token *string) {
 	if token == nil || *token == "" {
-		session.user = nil
-		session.reply(replyMessage{Type: "authenticated", Role: session.options.Baseline.Role})
+		session.signIn(nil, time.Time{}, replyMessage{Type: "authenticated", Role: session.options.Baseline.Role})
 		return
 	}
 	user, err := session.options.Tokens.Verify(*token)
 	if err != nil {
-		session.user = nil
 		refusal := replyMessage{Type: "error", Code: "invalid_token", Reason: "invalid_token", Message: "invalid access token; continuing as " + session.options.Baseline.Role}
 		if errors.Is(err, ErrTokenExpired) {
 			refusal.Reason = "token_expired"
 			refusal.Message = "the access token expired: refresh the session and send the new one; continuing as " + session.options.Baseline.Role
 		}
-		session.reply(refusal)
+		session.signIn(nil, time.Time{}, refusal)
 		return
 	}
-	session.user = &user
-	session.reply(replyMessage{Type: "authenticated", Role: callerrole.Authenticated, ExpiresAt: user.ExpiresAt.Unix()})
+	var confirmedAt time.Time
+	if user.CredentialID != "" {
+		confirmedAt, err = session.checkCredential(ctx, user.CredentialID)
+		if errors.Is(err, ErrSessionEnded) {
+			session.signIn(nil, time.Time{}, replyMessage{
+				Type: "error", Code: "invalid_token", Reason: "session_ended",
+				Message: "the session of this token ended: ask the application for a new token; continuing as " + session.options.Baseline.Role,
+			})
+			return
+		}
+		if err != nil {
+			// Closed rather than continued as the API key's role: the page would take what that
+			// role sees for the user's data.
+			session.end(ErrSessionUnchecked)
+			return
+		}
+	}
+	session.signIn(&user, confirmedAt, replyMessage{Type: "authenticated", Role: callerrole.Authenticated, ExpiresAt: user.ExpiresAt.Unix()})
+}
+
+// signIn makes the session act for user, or for its API key when user is nil, and sends answer.
+func (session *Session) signIn(user *SignedIn, confirmedAt time.Time, answer replyMessage) {
+	session.mutex.Lock()
+	defer session.mutex.Unlock()
+	session.identity++
+	session.user = user
+	current := session.confirmation.Load()
+	switch {
+	case user == nil || user.CredentialID == "":
+		session.confirmation.Store(nil)
+	case current != nil && current.credentialID == user.CredentialID:
+		// A new token for the same page: its messages still queued stay good.
+		current.confirm(confirmedAt)
+	default:
+		session.confirmation.Store(&confirmation{credentialID: user.CredentialID, confirmedAt: confirmedAt})
+	}
+	session.reply(answer)
 }
 
 // Caller is who the session acts for right now. Once the user's token expires, the session
 // falls back to its API key's role and tells the client once.
 func (session *Session) Caller() callerrole.Caller {
+	caller, _ := session.confirmedCaller()
+	return caller
+}
+
+// confirmedCaller is Caller with the confirmation that what is sent to them depends on.
+func (session *Session) confirmedCaller() (callerrole.Caller, *confirmation) {
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
 	if session.user != nil && !session.options.Now().Before(session.user.ExpiresAt) {
 		session.user = nil
+		session.confirmation.Store(nil)
 		session.identity++
 		session.reply(replyMessage{Type: "error", Code: "token_expired", Message: "the access token expired; send a new one with an auth message. Continuing as " + session.options.Baseline.Role})
 	}
 	if session.user == nil {
-		return session.options.Baseline
+		return session.options.Baseline, nil
 	}
 	return callerrole.Caller{
 		Role: callerrole.Authenticated, UserID: session.user.UserID,
 		UserMetadata: session.user.UserMetadata, AppMetadata: session.user.AppMetadata, Claims: session.user.Claims,
-	}
+	}, session.confirmation.Load()
 }
 
 // matching returns the subscriptions that want change.
@@ -444,11 +501,16 @@ func (session *Session) reply(message replyMessage) {
 		// replyMessage only holds strings and numbers: this cannot fail.
 		panic(fmt.Sprintf("encode reply: %v", err))
 	}
-	session.Send(encoded)
+	// Not tied to a credential: replies hold nothing of the user's data.
+	session.queue(Outgoing{Data: encoded})
 }
 
 // Send queues a message without waiting. A full outbox marks the session as overflowed.
 func (session *Session) Send(message []byte) {
+	session.queue(Outgoing{Data: message, under: session.confirmation.Load()})
+}
+
+func (session *Session) queue(message Outgoing) {
 	select {
 	case session.outbox <- message:
 	default:

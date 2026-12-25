@@ -88,6 +88,20 @@ Server to client: `subscribed`, `unsubscribed`, `joined {id, presence_key}`, `le
 - Values have the same JSON form as in rest: `numeric` and `bigint` values, keys included, are strings with their exact digits (`"19.90"`, `"1"` for the `bigint` key above), as its ["Numbers"](https://github.com/Baseveo/baseveo-rest#numbers) section explains; `integer` and floats stay numbers. A `filter` on such a column still compares numbers: `amount=eq.150` matches `"150.00"`.
 - A client that is too slow (256 messages pending) is disconnected with code 1013.
 
+### Pages of server-rendered applications
+
+The page of a server-rendered application has no access token. Its application asks auth for a realtime token (`POST /auth/v1/realtime-token`), valid for 5 minutes, and the page sends it in the same `auth` message. The whole design is in [ssr-sessions.md](https://github.com/Baseveo/baseveo-docs/blob/main/ssr-sessions.md). Unlike an access token, it stops with the session it was made for:
+
+- The service checks that the session's credential is still open when the token arrives, then checks those of all pages together every 2 seconds, with a 2-second limit.
+- After a sign-out, a ban, a deletion, a password change or a second factor, the connection is closed with code **4001**. The page asks its application for a new token, then connects again.
+- When the last successful check began 4 seconds ago or more, the connection is closed with code **1013**: connect again later. The messages still queued for it are dropped.
+- **Nothing protected is sent more than 5 seconds after the session ended**, even to a client that reads slowly.
+- Send a new token before the old one expires. The same page loses nothing by it. Without one, the connection goes back to its API key's role, as with an access token.
+- A page that sends the token of another session, or signs out, may get `changes_missed`: messages still queued under the previous session were dropped.
+- The token goes in the `auth` message only. The gateway refuses it on the handshake and on every other service.
+
+Connections with an access token keep their rights until the token expires, as before.
+
 ### Errors
 
 Errors follow the format shared by the Baseveo services (`{"error", "message"}` plus optional fields), with one difference: in a WebSocket `error` message, the broad case is in `code` (the protocol had it first), not in `error`. Optional fields, present only when they have a value: `reason` (precise case), `parameter` (message field involved), `position` (character of the message where JSON parsing failed, starting at 1) and `expected` (accepted values). An unknown field in a message is refused.
@@ -101,11 +115,11 @@ Errors follow the format shared by the Baseveo services (`{"error", "message"}` 
 | `permission_denied` | `insufficient_privilege`, `public_channels_disabled`, `channel_access_denied`, `channel_access_revoked` (the channel is closed), `broadcast_not_allowed`, `presence_not_allowed` |
 | `duplicate_id`, `too_many_subscriptions`, `rate_limited` | |
 | `internal_error` | on a private channel: unreadable policies; the channel is not opened, or closed if it was |
-| `invalid_token` | `invalid_token`, `token_expired` (refresh the session and send another `auth`); in both cases the connection falls back to the API key's role |
+| `invalid_token` | `invalid_token`, `token_expired` (refresh the session and send another `auth`), `session_ended` (the session of a realtime token is over: ask the application for a new one); in all cases the connection falls back to the API key's role |
 | `token_expired` | token expired during the connection: the connection falls back to the API key's role; send another `auth` |
 | `changes_missed` | changes may have been lost: reread the data (see below) |
 
-`changes_missed` goes to every connection, whatever its subscriptions, in two cases: the change stream has just started or resumed, or a transaction was too big to stream. The stream is then already running, so data read after this message, plus the changes that follow, is complete. A change can be in both: apply it by primary key. Nothing is sent while the stream is down or when a reconnection attempt fails; those are in the service's logs. The message does not say which changes were lost, and does not cover the messages of channels.
+Except for the case above, `changes_missed` goes to every connection, whatever its subscriptions, in two cases: the change stream has just started or resumed, or a transaction was too big to stream. The stream is then already running, so data read after this message, plus the changes that follow, is complete. A change can be in both: apply it by primary key. Nothing is sent while the stream is down or when a reconnection attempt fails; those are in the service's logs. The message does not say which changes were lost, and does not cover the messages of channels.
 
 The handshake answers in JSON, in the services' HTTP error format (`error` / `reason`): `unauthorized` / `missing_identity` (401), `invalid_token` / `token_expired` (401), `upgrade_required` / `not_a_websocket` or `unsupported_websocket_version` (426, only version 13 is accepted), `invalid_handshake` / `missing_websocket_key` (400), `not_found` / `unknown_route` (404) and `method_not_allowed` (405, with `Allow`).
 
@@ -115,7 +129,7 @@ The handshake answers in JSON, in the services' HTTP error format (`error` / `re
 | --- | --- | --- |
 | `PORT` | `8003` | Listening port |
 | `DATABASE_URL` | required | The login role visibility checks run from: `NOINHERIT`, a member of `anon`, `authenticated` and `service_role` and of nothing else, owning nothing (checked at start-up). A `RESET ROLE` in a project's policy then stops at this role. `baseveo-infra` creates it as `baseveo_authenticator`; the `baseveo-rest` README shows the two statements |
-| `OWNER_DATABASE_URL` | required | Postgres database, with `wal_level=logical`; the user must have the `REPLICATION` attribute (`baseveo_realtime`, acting as `baseveo_platform`, in `baseveo-infra`). Runs the migrations, the change stream and the service's own catalog reads, none of which run project SQL. When it is not the owner of the database, it must be a member of it: the migrations hand `realtime.messages` and the `baseveo_realtime` publication to the database owner, who writes the project's policies and publishes its tables |
+| `OWNER_DATABASE_URL` | required | Postgres database, with `wal_level=logical`; the user must have the `REPLICATION` attribute (`baseveo_realtime`, acting as `baseveo_platform`, in `baseveo-infra`). Auth must let this user itself run `auth.open_credentials`, for the pages of server-rendered applications; without it, only their tokens are refused. Runs the migrations, the change stream and the service's own catalog reads, none of which run project SQL. When it is not the owner of the database, it must be a member of it: the migrations hand `realtime.messages` and the `baseveo_realtime` publication to the database owner, who writes the project's policies and publishes its tables |
 | `GATEWAY_SECRET` | required | The service's own secret, which the gateway sends in `X-Baseveo-Gateway-Secret`; at least 32 bytes. Without it, every route except `/healthz` and `/readyz` answers 401 |
 | `JWT_PUBLIC_KEYS` | required | Public keys of the access tokens sent in `auth` (hybrid ML-DSA-65 + Ed25519 signature), comma-separated; `auth generate-signing-key` prints them |
 | `JWT_ISSUER` | `baseveo-auth` | Expected token issuer |

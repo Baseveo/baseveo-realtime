@@ -30,6 +30,10 @@ const (
 	writeTimeout = 10 * time.Second
 )
 
+// StatusSessionEnded closes a connection whose session of a server-rendered application is over:
+// connecting again needs a new token from the application.
+const StatusSessionEnded websocket.StatusCode = 4001
+
 // ErrNoIdentity reports a request that did not come through the gateway.
 var ErrNoIdentity = errors.New("no identity from the gateway")
 
@@ -38,6 +42,7 @@ type Dependencies struct {
 	Hub              *changes.Hub
 	Catalog          changes.Catalog
 	Tokens           changes.TokenVerifier
+	Credentials      changes.CredentialChecker
 	Now              func() time.Time
 	MaxSubscriptions int
 	Logger           *slog.Logger
@@ -74,6 +79,10 @@ func Identify(request *http.Request, tokens changes.TokenVerifier) (callerrole.C
 		user, err := tokens.Verify(token)
 		if err != nil {
 			return callerrole.Caller{}, nil, err
+		}
+		if user.CredentialID != "" {
+			// A realtime token goes in an auth message, where its session is checked.
+			return callerrole.Caller{}, nil, ErrNoIdentity
 		}
 		return callerrole.Caller{Role: callerrole.Anonymous}, &user, nil
 	}
@@ -142,6 +151,7 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 		User:                 user,
 		Catalog:              handler.dependencies.Catalog,
 		Tokens:               handler.dependencies.Tokens,
+		Credentials:          handler.dependencies.Credentials,
 		Now:                  handler.dependencies.Now,
 		MaxSubscriptions:     handler.dependencies.MaxSubscriptions,
 		OutboxSize:           outboxSize,
@@ -173,6 +183,20 @@ func (handler *Handler) ServeHTTP(writer http.ResponseWriter, request *http.Requ
 	}
 }
 
+// closeEnded closes the connection of a session of a server-rendered application that is over, or
+// could not be checked. What was queued for it is dropped.
+func (handler *Handler) closeEnded(ctx context.Context, connection *websocket.Conn, session *changes.Session) {
+	// Now, and not after the client answered the close, which can take seconds.
+	session.LeaveChannels()
+	status, reason := StatusSessionEnded, "the session ended"
+	if errors.Is(session.EndReason(), changes.ErrSessionUnchecked) {
+		status, reason = websocket.StatusTryAgainLater, "the session could not be checked"
+	}
+	if err := connection.Close(status, reason); err != nil {
+		handler.dependencies.Logger.DebugContext(ctx, "close websocket of an ended session", "error", err)
+	}
+}
+
 // write sends the session's messages in order and pings the client. The ping also notices an
 // expired token while the connection is idle.
 func (handler *Handler) write(ctx context.Context, stop context.CancelFunc, connection *websocket.Conn, session *changes.Session) {
@@ -183,29 +207,43 @@ func (handler *Handler) write(ctx context.Context, stop context.CancelFunc, conn
 		select {
 		case <-ctx.Done():
 			return
+		case <-session.Ended().Done():
+			handler.closeEnded(ctx, connection, session)
+			return
 		case <-session.Overflowed():
 			if err := connection.Close(websocket.StatusTryAgainLater, "too slow to read the changes"); err != nil {
 				handler.dependencies.Logger.DebugContext(ctx, "close slow websocket", "error", err)
 			}
 			return
 		case message := <-session.Outbox():
-			writeContext, cancel := context.WithTimeout(ctx, writeTimeout)
-			err := connection.Write(writeContext, websocket.MessageText, message)
-			cancel()
+			if !session.MayDeliver(message) {
+				continue
+			}
+			err := untilEnded(ctx, session, func(ctx context.Context) error {
+				return connection.Write(ctx, websocket.MessageText, message.Data)
+			})
 			if err != nil {
 				return
 			}
 		case <-ticker.C:
 			// Notices an expired token, and closes the private channels it no longer opens.
 			session.Refresh(ctx)
-			pingContext, cancel := context.WithTimeout(ctx, writeTimeout)
-			err := connection.Ping(pingContext)
-			cancel()
-			if err != nil {
+			if err := untilEnded(ctx, session, connection.Ping); err != nil {
 				return
 			}
 		}
 	}
+}
+
+// untilEnded runs one exchange with the client, at most writeTimeout. A session that ends
+// meanwhile interrupts it, which cuts the connection: a client that reads slowly must not get the
+// rest later.
+func untilEnded(ctx context.Context, session *changes.Session, exchange func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	defer cancel()
+	stop := context.AfterFunc(session.Ended(), cancel)
+	defer stop()
+	return exchange(ctx)
 }
 
 // isWebSocketUpgrade reports whether request asks to switch to the WebSocket protocol.
