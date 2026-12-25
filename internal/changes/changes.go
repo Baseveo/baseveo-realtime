@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/baseveo/baseveo-go/callerrole"
@@ -66,36 +65,29 @@ type Change struct {
 	CommitTime time.Time
 }
 
-// Filter keeps the changes whose column equals value.
-type Filter struct {
-	Column string
-	Value  string
-}
-
 // Subscription asks for the changes of one table.
 type Subscription struct {
-	ID     string
-	Table  string
-	Event  Event
-	Filter *Filter
+	ID    string
+	Table string
+	Event Event
+	// Filters must all hold; none keeps every change.
+	Filters []Filter
+	// filterKey is the same for subscriptions with the same filters.
+	filterKey string
 }
 
 func (subscription Subscription) accepts(change Change) bool {
 	return subscription.Table == change.Table && (subscription.Event == AnyEvent || subscription.Event == change.Event)
 }
 
-// filtersOutsideKey reports whether a filter compares a deleted row's old value outside its
-// primary key. That value comes from the stream, which ignores row level security: matching it
-// would tell a subscriber the content of rows they may not read.
-func filtersOutsideKey(table TableInfo, filter *Filter) bool {
-	return filter != nil && !slices.Contains(table.Key, filter.Column)
-}
-
 // TableInfo describes a table of the exposed schema.
 type TableInfo struct {
 	Name string
-	// Columns maps each column name to its type, as format_type writes it.
+	// Columns maps each column name to its type, as format_type writes it, without its length
+	// or precision: casting a filter value to numeric(10,2) would round it.
 	Columns map[string]string
+	// Collations maps each column with a collation of its own to that collation, quoted.
+	Collations map[string]string
 	// ExactTypes maps each column of exact numbers, read through domains, to numeric or
 	// bigint, or numeric[] or bigint[] for their arrays. Their values are sent as JSON
 	// strings, which JavaScript cannot round as it rounds numbers.
@@ -115,13 +107,16 @@ type Catalog interface {
 	// table does not use it, or the role bypasses it.
 	SeesAllRows(ctx context.Context, role, table string) (bool, error)
 	// Row returns the row with key as caller sees it now, as JSON, if caller sees it and it
-	// matches filter.
-	Row(ctx context.Context, caller callerrole.Caller, table TableInfo, key []Column, filter *Filter) (json.RawMessage, bool, error)
+	// matches every filter.
+	Row(ctx context.Context, caller callerrole.Caller, table TableInfo, key []Column, filters []Filter) (json.RawMessage, bool, error)
 	// KeyRecord returns the key as a JSON object with typed values.
 	KeyRecord(ctx context.Context, table TableInfo, key []Column) (json.RawMessage, error)
-	// Matches reports whether value, read from the stream, equals the filter's value once both
-	// are cast to the column's type.
-	Matches(ctx context.Context, table TableInfo, filter Filter, value string) (bool, error)
+	// CheckFilter reports, before any change, whether caller can compare the column as filter
+	// asks. The error wraps ErrFilterValue or ErrFilterType if not.
+	CheckFilter(ctx context.Context, caller callerrole.Caller, table TableInfo, filter Filter) error
+	// Matches reports whether old, the values of a row read from the stream, matches every
+	// filter, compared as the columns' types. A filter on a column missing from old does not match.
+	Matches(ctx context.Context, table TableInfo, filters []Filter, old map[string]string) (bool, error)
 }
 
 // TokenVerifier checks user access tokens.

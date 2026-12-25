@@ -217,6 +217,43 @@ func TestADeleteFilteredOnTheKeyIsSentToARoleThatRowSecurityLimits(t *testing.T)
 	assert.Len(t, drain(session), 1)
 }
 
+func TestADeleteWithOneFilterOutsideTheKeyIsNotSentToARoleThatRowSecurityLimits(t *testing.T) {
+	catalog := newCatalog()
+	catalog.oldValueMatches = true
+	hub := NewHub(catalog, silentLog)
+	session := subscribed(t, hub, catalog, nil, `{"type":"subscribe","id":"a","table":"notes","filter":["id=gt.0","owner=neq.42"]}`)
+
+	hub.Dispatch(context.Background(), deletedAll)
+
+	assert.Empty(t, drain(session))
+}
+
+func TestOnlySubscribersWithTheSameFiltersShareAQuery(t *testing.T) {
+	tests := []struct {
+		name          string
+		first, second string
+		wantQueries   int
+	}{
+		{name: "same filters", first: `["id=gt.1","id=lt.9"]`, second: `["id=gt.1","id=lt.9"]`, wantQueries: 1},
+		{name: "text and list of one", first: `"id=gt.1"`, second: `["id=gt.1"]`, wantQueries: 1},
+		{name: "other operator", first: `"id=gt.1"`, second: `"id=gte.1"`, wantQueries: 2},
+		{name: "no filter", first: `"id=gt.1"`, second: `""`, wantQueries: 2},
+		{name: "separator inside a value", first: `["owner=eq.1","owner=eq.2"]`, second: `"owner=eq.1\",\"owner=eq.2"`, wantQueries: 2},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			catalog := newCatalog()
+			hub := NewHub(catalog, silentLog)
+			subscribed(t, hub, catalog, signedIn("user-1"), `{"type":"subscribe","id":"a","table":"notes","filter":`+test.first+`}`)
+			subscribed(t, hub, catalog, signedIn("user-1"), `{"type":"subscribe","id":"b","table":"notes","filter":`+test.second+`}`)
+
+			hub.Dispatch(context.Background(), inserted)
+
+			assert.Equal(t, test.wantQueries, catalog.rowQueries())
+		})
+	}
+}
+
 func TestAChangeWithoutItsPrimaryKeyIsSkipped(t *testing.T) {
 	catalog := newCatalog()
 	catalog.visibleTo = []string{callerrole.Anonymous}

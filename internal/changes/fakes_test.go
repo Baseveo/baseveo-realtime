@@ -29,6 +29,8 @@ type fakeCatalog struct {
 	// oldValueMatches is what a filter on an old value gives.
 	oldValueMatches bool
 	failRow         bool
+	// filterError is what checking a filter against its column gives.
+	filterError error
 	// duringRow runs while a row is read.
 	duringRow func()
 
@@ -57,7 +59,7 @@ func (catalog *fakeCatalog) SeesAllRows(_ context.Context, role, table string) (
 	return slices.Contains(catalog.seeingAllRows[table], role), nil
 }
 
-func (catalog *fakeCatalog) Row(_ context.Context, caller callerrole.Caller, _ TableInfo, _ []Column, filter *Filter) (json.RawMessage, bool, error) {
+func (catalog *fakeCatalog) Row(_ context.Context, caller callerrole.Caller, _ TableInfo, _ []Column, filters []Filter) (json.RawMessage, bool, error) {
 	catalog.mutex.Lock()
 	catalog.rowCalls++
 	catalog.mutex.Unlock()
@@ -67,7 +69,7 @@ func (catalog *fakeCatalog) Row(_ context.Context, caller callerrole.Caller, _ T
 	if catalog.failRow {
 		return nil, false, errFakeDatabase
 	}
-	if filter != nil && !catalog.rowFilterMatches {
+	if len(filters) > 0 && !catalog.rowFilterMatches {
 		return nil, false, nil
 	}
 	for _, viewer := range catalog.visibleTo {
@@ -82,7 +84,16 @@ func (catalog *fakeCatalog) KeyRecord(_ context.Context, _ TableInfo, _ []Column
 	return json.RawMessage(`{"id":1}`), nil
 }
 
-func (catalog *fakeCatalog) Matches(_ context.Context, _ TableInfo, _ Filter, _ string) (bool, error) {
+func (catalog *fakeCatalog) CheckFilter(_ context.Context, _ callerrole.Caller, _ TableInfo, _ Filter) error {
+	return catalog.filterError
+}
+
+func (catalog *fakeCatalog) Matches(_ context.Context, _ TableInfo, filters []Filter, old map[string]string) (bool, error) {
+	for _, filter := range filters {
+		if _, known := old[filter.Column]; !known {
+			return false, nil
+		}
+	}
 	return catalog.oldValueMatches, nil
 }
 
