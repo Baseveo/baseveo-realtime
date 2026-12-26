@@ -18,8 +18,10 @@ Baseveo Go service: Postgres row changes pushed over WebSocket to authorized sub
 
 - `internal/changes`: domain. `Session` (one connection: identity, subscriptions, send queue, detailed errors in the shared format), `Hub` (distributes a change to the sessions that can see it), `Catalog` and `TokenVerifier` interfaces. `filter.go` reads the filters of a subscription. `credentials.go` ends the connections of server-rendered applications with their session
 - `internal/postgres`: `Stream` (logical replication, temporary slot, reconnection), `decoder` (pgoutput messages into `changes.Change`, held until commit), `Catalog` (catalog, privileges, rereading the row with the subscriber's role through `callerrole`), publication migration, `Credentials` (whether the sessions of server-rendered applications are open, through auth's function)
+- `internal/channels`: broadcasts and presence between the clients of a channel, in the memory of one instance
 - `internal/socket`: WebSocket handshake, identity passed by the gateway, read and write loops
 - `internal/accesstoken`: verifying access tokens with the public keys (baseveo-go's `accesstoken` package), same rules as the gateway, plus expiry, and the audience of realtime tokens
+- `internal/health`: `GET /healthz`, with the version the service was built as; `GET /readyz` comes from baseveo-go's `readiness`
 - `internal/config`: environment variables
 
 ## Security rules not to break
@@ -41,4 +43,4 @@ Baseveo Go service: Postgres row changes pushed over WebSocket to authorized sub
 - A new migration is a new `NNNN_name.sql` file; never change a migration that has already shipped.
 - `github.com/baseveo/baseveo-go` (migrations, `callerrole`) is vendored in `vendor/`: after a new tag, `go get github.com/baseveo/baseveo-go@<tag> && go mod tidy && go mod vendor`.
 - Every route except `GET /healthz` and `GET /readyz` registers on the `api` mux, wrapped by `gatewayauth` (baseveo-go): nothing else on the root mux, otherwise the route accepts identity headers from anyone.
-- `internal/accesstoken` is an adapted copy of the gateway's: to be extracted into baseveo-go at the third copy.
+- `internal/accesstoken` applies the same checks as the gateway's verifier, on the same baseveo-go package: a change to the rules goes into both.
